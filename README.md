@@ -62,9 +62,16 @@ swift build
 swift test
 ```
 
-Tests use a mock transport and never call the real API.
+The unit tests use a mock transport. A read-only live suite runs too when credentials are set, and skips otherwise:
 
-The spec is maintained in a separate `aura-frames-openapi` project, along with its live contract tests. To update it, copy the new `openapi.yaml` over `Sources/AuraFramesAPI/openapi.yaml` and rebuild.
+```bash
+read -rs "AURA_PASSWORD?Aura password: " && export AURA_PASSWORD
+AURA_EMAIL=you@example.com swift test
+```
+
+It logs in, then decodes the current user, frames, one frame, frame assets (with and without the `user_id` filter), one asset, the activity feed, notifications (without marking them viewed), sources and member asset counts. Failures report the operation, HTTP status and decoding path, never tokens or response values.
+
+The spec is maintained in a separate `aura-frames-openapi` project, along with its Python contract tests. Regenerate this package's copy with `scripts/sync-spec.rb <path/to/openapi.yaml>` rather than copying it: the script adapts nullable references for the generator.
 
 `Package.resolved` pins `swift-collections` to 1.6.0. Release 1.7 doesn't compile on the Swift 6.4 beta toolchain: it expects a standard-library `Iterable` protocol the beta lacks. The pin only affects this checkout; packages that depend on this one resolve their own versions.
 

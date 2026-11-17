@@ -28,9 +28,20 @@ swiftlint
 
 Configured via `.swiftlint.yml`. CI runs it with `--strict`.
 
+## Live smoke tests
+
+`Tests/AuraFramesTests/LiveSmokeTests.swift` calls the real API read-only and runs only when `AURA_EMAIL` and `AURA_PASSWORD` are set (`AURA_FRAME_ID` optionally pins the frame). CI never sets them. Failures go through `call(_:_:ok:)`/`describe(_:)`, which report operation, status and decoding path only: `ClientError`'s own description includes request headers (the auth token), so don't print errors directly in that file, and evaluate comparisons into booleans before `#expect`.
+
 ## Updating the spec
 
-Copy the new `openapi.yaml` from the `aura-frames-openapi` project over `Sources/AuraFramesAPI/openapi.yaml`, then `swift build`. With `namingStrategy: idiomatic`, two JSON keys that map to the same camelCase name (for example `upload_priority` and `uploadPriority`) won't compile, so fix collisions in the spec, not here.
+Never hand-edit `Sources/AuraFramesAPI/openapi.yaml`. Regenerate it from the `aura-frames-openapi` source spec:
+
+```bash
+scripts/sync-spec.rb ../../aura-frames-openapi/openapi.yaml
+swift build
+```
+
+The script rewrites `anyOf: [{$ref}, {type: 'null'}]` to a plain `$ref`, because swift-openapi-generator silently drops properties using that form. After building, check the generator emitted no `Schema "null" is not supported ... skipping` warnings. With `namingStrategy: idiomatic`, two JSON keys that map to the same camelCase name (for example `upload_priority` and `uploadPriority`) won't compile, so fix collisions in the source spec.
 
 ## Commit and PR conventions
 
