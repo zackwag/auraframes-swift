@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # Keeps the workflows' actions current.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+  # swift-openapi-* and swift-http-types. Package.resolved pins swift-collections
+  # to 1.6.0 for the Swift 6.4 beta toolchain; a Dependabot bump of it may not build there.
+  - package-ecosystem: "swift"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build"
+      include: "scope"

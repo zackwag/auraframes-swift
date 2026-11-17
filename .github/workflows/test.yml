@@ -4,9 +4,10 @@ name: Test
 # runs the Swift Testing suite. No network calls to Aura: tests use a mock transport.
 
 on:
-  pull_request:
   push:
-    branches: [main, master]
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
