@@ -1,0 +1,11 @@
+.DS_Store
+*.log
+.env
+.env.local
+
+# Swift Package Manager / Xcode
+/.build
+/.swiftpm
+/Packages
+xcuserdata/
+DerivedData/
