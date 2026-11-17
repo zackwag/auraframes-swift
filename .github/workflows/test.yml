@@ -1,0 +1,26 @@
+name: Test
+
+# Builds the package (which runs the OpenAPI generator on openapi.yaml) and
+# runs the Swift Testing suite. No network calls to Aura: tests use a mock transport.
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Build and test
+        run: swift test

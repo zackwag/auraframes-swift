@@ -1,2 +1,73 @@
 # auraframes-swift
-Unofficial Swift client for the Aura Frames API
+
+Unofficial Swift client for the Aura Frames API (`api.pushd.com`). Not affiliated with or endorsed by Aura.
+
+The client is generated at build time from [`openapi.yaml`](Sources/AuraFramesAPI/openapi.yaml), an OpenAPI 3.1 description recovered from the Aura Android app and checked against the live API. A small hand-written layer adds what the spec can't express: logging in, the app's device and auth headers, and pagination.
+
+## Requirements
+
+- Swift 6.0+
+- macOS 14+ or iOS 17+
+
+## Installation
+
+```swift
+.package(url: "https://github.com/zackwag/auraframes-swift", branch: "main"),
+```
+
+```swift
+.product(name: "AuraFrames", package: "auraframes-swift"),
+```
+
+## Usage
+
+```swift
+import AuraFrames
+
+// Persist the identity and session between launches. Reusing the identity keeps the account
+// from seeing a new device on every run, and device-scoped lookups keep working.
+let client = AuraClient(identity: .random())
+let session = try await client.login(email: email, password: password)
+
+// Every operation in the spec is on `client.api`.
+let frames = try await client.api.listFrames().ok.body.json.frames ?? []
+
+// Pages follow `next_page_cursor` and skip the empty pages the server returns when filtering by user.
+for try await page in client.frameAssets(frameId: frameId, filter: .selected, userId: session.userId) {
+    for asset in page.assets ?? [] {
+        print(asset.value1.id ?? "")
+    }
+}
+```
+
+Later launches can skip the login call:
+
+```swift
+let client = AuraClient(identity: savedIdentity, session: savedSession)
+```
+
+`login` throws `AuraError.wrongCredentials` for a wrong email or password (the server answers `475`).
+
+## Things the API does that you might not expect
+
+- Unauthenticated requests get `400`, not `401`.
+- `select_asset` is applied asynchronously: a just-uploaded photo shows up as selected a few seconds after the `200`.
+- `Asset.location` is `[longitude, latitude]`.
+- Photos uploaded through the app are stored in S3 with public read access.
+
+## Development
+
+```bash
+swift build
+swift test
+```
+
+Tests use a mock transport and never call the real API.
+
+The spec is maintained in a separate `aura-frames-openapi` project, along with its live contract tests. To update it, copy the new `openapi.yaml` over `Sources/AuraFramesAPI/openapi.yaml` and rebuild.
+
+`Package.resolved` pins `swift-collections` to 1.6.0. Release 1.7 doesn't compile on the Swift 6.4 beta toolchain: it expects a standard-library `Iterable` protocol the beta lacks. The pin only affects this checkout; packages that depend on this one resolve their own versions.
+
+## License
+
+MIT
