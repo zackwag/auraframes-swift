@@ -9,3 +9,6 @@
 /Packages
 xcuserdata/
 DerivedData/
+
+# Live smoke-test device IDs (random, per checkout)
+.aura-swift-test-device.json
