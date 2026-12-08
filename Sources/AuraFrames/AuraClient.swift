@@ -8,6 +8,10 @@ import OpenAPIURLSession
 public enum AuraError: Error, Equatable, Sendable {
     /// Login returned `475`: the email or password is wrong.
     case wrongCredentials
+    /// Cognito or S3 refused part of an upload. Carries the step, HTTP status and AWS error code, never credentials.
+    case storageFailed(String)
+    /// `batchUpdateAssets` answered but had no `successes` entry for the uploaded photo.
+    case uploadNotRegistered
     /// Login succeeded but `result.current_user` had no `auth_token` or `id`.
     case missingSession
     /// The server answered with a status the spec doesn't describe for this call.
@@ -25,6 +29,9 @@ public struct AuraClient: Sendable {
     /// The generated client, with Aura's headers applied to every call.
     public let api: Client
     public let identity: DeviceIdentity
+    let serverURL: URL
+    let transport: any ClientTransport
+    let cognito = CognitoCredentials()
     private let sessions: SessionStore
     private let locale: String
 
@@ -43,6 +50,8 @@ public struct AuraClient: Sendable {
     ) {
         let sessions = SessionStore(session)
         self.identity = identity
+        self.serverURL = serverURL
+        self.transport = transport
         self.sessions = sessions
         self.locale = locale
         self.api = Client(

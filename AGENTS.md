@@ -5,7 +5,7 @@
 `auraframes-swift` is an unofficial Swift package for the Aura Frames API. It has two targets:
 
 - `AuraFramesAPI`: generated at build time by `swift-openapi-generator` from `Sources/AuraFramesAPI/openapi.yaml`, configured by `openapi-generator-config.yaml`. Don't hand-edit generated code; it lives under `.build/plugins/outputs/`.
-- `AuraFrames`: the public, hand-written layer. `AuraClient` (login, session), `AuraHeadersMiddleware` (the Android app's device and auth headers), `AuraDateTranscoder` (ISO 8601 with or without milliseconds), and `FrameAssetPages` (cursor pagination that skips empty filtered pages).
+- `AuraFrames`: the public, hand-written layer. `AuraClient` (login, session), `AuraHeadersMiddleware` (the Android app's device and auth headers), `AuraDateTranscoder` (ISO 8601 with or without milliseconds), `FrameAssetPages` (cursor pagination that skips empty filtered pages), and `uploadPhoto` in `Upload.swift` (Cognito credentials, a SigV4-signed S3 `PUT`, then `batchUpdateAssets`). Cognito and S3 calls go through the client's `ClientTransport`, so `MockTransport` covers them too.
 
 ## Setup
 
@@ -30,7 +30,7 @@ Configured via `.swiftlint.yml`. CI runs it with `--strict`.
 
 ## Live smoke tests
 
-`Tests/AuraFramesTests/LiveSmokeTests.swift` calls the real API read-only and runs only when `AURA_EMAIL` and `AURA_PASSWORD` are set (`AURA_FRAME_ID` optionally pins the frame). CI never sets them. Failures go through `call(_:_:ok:)`/`describe(_:)`, which report operation, status and decoding path only: `ClientError`'s own description includes request headers (the auth token), so don't print errors directly in that file, and evaluate comparisons into booleans before `#expect`.
+`Tests/AuraFramesTests/LiveSmokeTests.swift` calls the real API read-only and runs only when `AURA_EMAIL` and `AURA_PASSWORD` are set (`AURA_FRAME_ID` optionally pins the frame). CI never sets them. `LiveUploadTests.swift` writes to the account and also needs `AURA_ALLOW_UPLOAD=1` and `AURA_FRAME_ID`. Failures go through `call(_:_:ok:)`/`describe(_:)`, which report operation, status and decoding path only: `ClientError`'s own description includes request headers (the auth token), so don't print errors directly in that file, and evaluate comparisons into booleans before `#expect`.
 
 ## Updating the spec
 
