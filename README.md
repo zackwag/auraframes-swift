@@ -51,6 +51,7 @@ let client = AuraClient(identity: savedIdentity, session: savedSession)
 ## Things the API does that you might not expect
 
 - Unauthenticated requests get `400`, not `401`.
+- `removeFrameAssets` only takes an asset off a frame. `deleteAsset` (or `destroyAssetByLocalIdentifier`) deletes it from the account, and its S3 object stops being publicly readable within a second.
 - `select_asset` is applied asynchronously: a just-uploaded photo shows up as selected a few seconds after the `200`.
 - `Asset.location` is `[longitude, latitude]`.
 - Photos uploaded through the app are stored in S3 with public read access.

@@ -16,6 +16,7 @@ info:
     - `retrofit`: a Retrofit interface method in `com.pushd.client.api`; method and path are exact.
     - `legacy`: the hand-rolled `ClientAPI`/`APIClient` HTTP client; method is taken from the request helper and its `.d("METHOD")` override.
     - `manual`: request built directly with OkHttp in UI or utility code.
+    - `external`: not in the Android app; taken from a third-party client, named in the value.
 
     Common request headers added by `CommonHeaderInterceptor` on every call: `X-Device-Identifier`, `X-Client-Device-Id`, `User-Agent: Aura/<version> (Android <sdk>; Client)`, `Accept-Language`, `X-Request-Id` (random UUID), `X-Amzn-Trace-Id`.
     The legacy client additionally appends `auth_token=<token>` as a query parameter, but it also sends the auth headers. Live testing: the query parameter alone is rejected with `400`, and so is a request with no auth headers (not `401`/`403`).
@@ -340,6 +341,46 @@ paths:
       responses:
         '200':
           "$ref": "#/components/responses/Asset"
+        default:
+          "$ref": "#/components/responses/Error"
+    delete:
+      tags:
+      - assets
+      operationId: deleteAsset
+      summary: Delete one of your assets
+      description: 'Not in the Android app; it comes from third-party clients of the iOS app (`com.pushd.Framelord`), zmanowar/auraframes `AssetApi.delete_asset` and a public gist that deletes every asset on an account. Contrast `removeFrameAssets`, which only takes an asset off a frame. Live: `200` with an empty body; `getAsset` returned `404` and a lookup by local identifier found nothing within a second, and the S3 object stopped being publicly readable (anonymous `GET` went from `200` to `403`) just as fast.'
+      x-aura-source: external zmanowar/auraframes AssetApi.delete_asset
+      x-aura-observed: live
+      parameters:
+      - "$ref": "#/components/parameters/AssetId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/assets/destroy_by_local_identifier.json":
+    post:
+      tags:
+      - assets
+      operationId: destroyAssetByLocalIdentifier
+      summary: Delete one of your assets by the local identifier it was uploaded with
+      description: 'Not in the Android app; from zmanowar/auraframes `AssetApi.delete_asset`, which uses it for assets that have a local identifier. Live: same effect as `deleteAsset`: `200` with an empty body, the asset `404`s, and its S3 object stops being publicly readable within a second.'
+      x-aura-source: external zmanowar/auraframes AssetApi.delete_asset
+      x-aura-observed: live
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - local_identifier
+              properties:
+                local_identifier:
+                  type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
         default:
           "$ref": "#/components/responses/Error"
   "/v5/assets/crop.json":

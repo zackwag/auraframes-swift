@@ -74,6 +74,17 @@ struct AuraClientTests {
         #expect(requests[1].headerFields[.auraUserId] == "user-1")
     }
 
+    @Test("deleteAsset sends DELETE to the asset path")
+    func deleteAsset() async throws {
+        let transport = MockTransport([(200, "{}")])
+        let client = AuraClient(identity: identity, session: AuraSession(token: "t", userId: "u"), transport: transport)
+        let output = try await client.api.deleteAsset(path: .init(assetId: "asset-1"))
+        _ = try output.ok
+        let request = try #require(await transport.recorded.first?.request)
+        #expect(request.method == .delete)
+        #expect(request.path == "/v5/assets/asset-1.json")
+    }
+
     @Test("a saved session is used without logging in")
     func savedSession() async throws {
         let transport = MockTransport([(200, #"{"frames": []}"#)])
