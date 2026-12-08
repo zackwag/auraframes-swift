@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0](https://github.com/zackwag/auraframes-swift/compare/v0.1.0...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* add the deleteAsset and destroyAssetByLocalIdentifier endpoints ([#6](https://github.com/zackwag/auraframes-swift/issues/6)) ([607fdb6](https://github.com/zackwag/auraframes-swift/commit/607fdb61b18f8c85449238bfd2f4e3b2b6a56c13))
+* add uploadPhoto for uploading a JPEG as an asset ([#5](https://github.com/zackwag/auraframes-swift/issues/5)) ([06ffed8](https://github.com/zackwag/auraframes-swift/commit/06ffed8f3352c9de8cac17f17837ae012ef1f21f))
+
+
+### Miscellaneous Chores
+
+* **scripts:** avoid grep -q pipe race flagged by ShellCheck SC2337 ([#7](https://github.com/zackwag/auraframes-swift/issues/7)) ([e01a87f](https://github.com/zackwag/auraframes-swift/commit/e01a87f4ada58a1c8b88346b86dd12ede53664c2))
+
 ## 0.1.0 (2026-11-17)
 
 
