@@ -124,40 +124,42 @@ actor CognitoCredentials {
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
+}
 
-    private struct IDResponse: Decodable {
-        let identityID: String
-        enum CodingKeys: String, CodingKey {
-            case identityID = "IdentityId"
-        }
-    }
-
-    private struct CredentialsResponse: Decodable {
-        struct Body: Decodable {
-            let accessKeyID: String
-            let secretKey: String
-            let sessionToken: String
-            let expiration: Double
-            enum CodingKeys: String, CodingKey {
-                case accessKeyID = "AccessKeyId"
-                case secretKey = "SecretKey"
-                case sessionToken = "SessionToken"
-                case expiration = "Expiration"
-            }
-        }
-        let credentials: Body
-        enum CodingKeys: String, CodingKey {
-            case credentials = "Credentials"
-        }
+private struct IDResponse: Decodable {
+    let identityID: String
+    enum CodingKeys: String, CodingKey {
+        case identityID = "IdentityId"
     }
 }
 
+private struct CredentialsResponse: Decodable {
+    let credentials: CredentialsBody
+    enum CodingKeys: String, CodingKey {
+        case credentials = "Credentials"
+    }
+}
+
+private struct CredentialsBody: Decodable {
+    let accessKeyID: String
+    let secretKey: String
+    let sessionToken: String
+    let expiration: Double
+    enum CodingKeys: String, CodingKey {
+        case accessKeyID = "AccessKeyId"
+        case secretKey = "SecretKey"
+        case sessionToken = "SessionToken"
+        case expiration = "Expiration"
+    }
+}
+
+// swiftlint:disable:next type_name
 enum S3 {
     static let endpoint = URL(string: "https://s3.amazonaws.com")!
     static let allUsersRead = #"uri="http://acs.amazonaws.com/groups/global/AllUsers""#
 
     /// SigV4-signed path-style `PUT` (the bucket name has dots, so virtual-hosted style breaks TLS).
-    static func put(
+    static func put( // swiftlint:disable:this function_parameter_count
         _ body: Data,
         bucket: String,
         key: String,
@@ -204,7 +206,7 @@ enum S3 {
 /// AWS Signature Version 4 for a request with no query string.
 enum SigV4 {
     /// The `Authorization` header value. `headers` keys must be lowercase and include `host`.
-    static func authorization(
+    static func authorization( // swiftlint:disable:this function_parameter_count
         method: String,
         path: String,
         headers: [String: String],
@@ -247,8 +249,9 @@ private func awsErrorCode(_ data: Data) -> String {
     if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = json["__type"] as? String {
         return type
     }
-    let text = String(decoding: data, as: UTF8.self)
-    guard let start = text.range(of: "<Code>"), let end = text.range(of: "</Code>", range: start.upperBound..<text.endIndex) else {
+    guard let text = String(bytes: data, encoding: .utf8),
+          let start = text.range(of: "<Code>"),
+          let end = text.range(of: "</Code>", range: start.upperBound..<text.endIndex) else {
         return ""
     }
     return String(text[start.upperBound..<end.lowerBound])
