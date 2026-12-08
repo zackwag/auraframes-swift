@@ -91,7 +91,7 @@ protect_status=$?
 set -e
 
 if [ "$protect_status" -ne 0 ]; then
-  if echo "$protect_out" | grep -q "Upgrade to GitHub Pro"; then
+  if grep -q "Upgrade to GitHub Pro" <<<"$protect_out"; then
     echo "Squash-merge-only applied. Branch protection SKIPPED: private repos need GitHub Pro" \
          "(or make the repo public) to use this feature on a personal account."
     exit 0
