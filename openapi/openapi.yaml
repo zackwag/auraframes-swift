@@ -1,0 +1,6240 @@
+openapi: 3.1.0
+info:
+  title: Aura Frames API (unofficial)
+  version: 4.7.4570-android
+  summary: Reverse-engineered description of the Aura (Pushd) cloud API used by the Aura Frames Android app.
+  description: |
+    Unofficial. Recovered by static analysis of `com.pushd.client` 4.7.4570 (base APK SHA-256 `a2fad4d9df782247ef20c8f10c22e10b110b7ff75a27348bb1dba437f86df901`) with REA and JADX.
+    Paths, methods, parameters and JSON keys come from Retrofit annotations, Gson `@SerializedName` keys and hand-written request code in the app. Fields and behavior confirmed by the contract-test suite against the live service carry `x-aura-observed: live`; everything else is static only.
+    Response schemas describe what the client deserializes, not everything the server returns. Properties are optional unless marked `required`, and every optional property is also nullable: live testing showed the server sends explicit `null` for unset values, and the app's Gson/org.json parsing treats null and absent the same.
+
+    Each operation carries `x-aura-source` naming the client class and method it came from:
+
+    - `retrofit`: a Retrofit interface method in `com.pushd.client.api`; method and path are exact.
+    - `legacy`: the hand-rolled `ClientAPI`/`APIClient` HTTP client; method is taken from the request helper and its `.d("METHOD")` override.
+    - `manual`: request built directly with OkHttp in UI or utility code.
+    - `external`: not in the Android app; taken from a third-party client, named in the value.
+
+    Common request headers added by `CommonHeaderInterceptor` on every call: `X-Device-Identifier`, `X-Client-Device-Id`, `User-Agent: Aura/<version> (Android <sdk>; Client)`, `Accept-Language`, `X-Request-Id` (random UUID), `X-Amzn-Trace-Id`.
+    The legacy client additionally appends `auth_token=<token>` as a query parameter, but it also sends the auth headers. Live testing: the query parameter alone is rejected with `400`, and so is a request with no auth headers (not `401`/`403`).
+
+    Several legacy endpoints are also reachable under a `.json`-suffixed path; those aliases are listed in `x-aura-legacy-paths` on the matching operation rather than duplicated.
+
+    Uploading a photo takes three calls, only the last two of them to this API:
+
+    1. `PUT` the JPEG to S3 bucket `images.senseapp.co` (`pushd-staging-assets` on staging), region `us-east-1`, key `<random uuid>.jpg`, with `Content-MD5` and an `x-amz-grant-read` for `AllUsers` (path-style URL, since the bucket name has dots). Uploaded photos are therefore publicly readable by key. The app gets credentials from Cognito identity pool `us-east-1:b92826c0-8274-43db-abff-136977c13598`, or for accounts with the B2 video feature has each storage request signed by `signStorageRequest`.
+    2. `batchUpdateAssets` with that key as `file_name` and a `local_identifier` you choose; the response maps your `local_identifier` to the new asset `id`.
+    3. `selectFrameAssets` to put the asset on a frame.
+
+    `location` is `[longitude, latitude]` both ways, confirmed live. The app's `LatLng.apiDeserializer` reads it as `[lat, lng]`; don't copy that.
+servers:
+- url: https://api.pushd.com
+  description: Production
+- url: https://staging-api.pushd.com
+  description: Staging (selected by an internal build/debug flag)
+security:
+- TokenAuth: []
+  UserId: []
+tags:
+- name: auth
+- name: account
+- name: activities
+- name: albums
+- name: assets
+- name: attachments
+- name: calendar
+- name: contributors
+- name: frames
+- name: ambient
+  description: Google Photos Ambient device linkage stored on the Aura side.
+- name: gifts
+- name: slideshow-gifts
+- name: birthdays
+- name: notifications
+- name: playlists
+- name: sources
+- name: text-to-frame
+- name: storage
+- name: installations
+  description: Push-notification registration.
+- name: orders
+  description: Aura shop order lookups used during gift setup.
+paths:
+  "/v5/login.json":
+    post:
+      tags:
+      - auth
+      operationId: login
+      summary: Sign in with email and password
+      security: []
+      x-aura-source: manual com.pushd.client.ui.user_entry.h$d.d
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/LoginRequest"
+      responses:
+        '200':
+          description: Signed in. `result.current_user` is parsed as a `CurrentUser`; the client requires `id`, `email` and `auth_token`.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LoginResponse"
+        '475':
+          description: Observed live for a wrong password. The sign-in screen shows a dedicated error string for this status.
+        default:
+          "$ref": "#/components/responses/Error"
+        '400':
+          description: Missing or malformed request.
+  "/v5/account/register.json":
+    post:
+      tags:
+      - auth
+      operationId: register
+      summary: Create an account
+      security: []
+      x-aura-source: manual com.pushd.client.ui.user_entry.i$g.d
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/RegisterRequest"
+      responses:
+        '200':
+          description: Account created; same shape as login.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LoginResponse"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/logout.json":
+    delete:
+      tags:
+      - auth
+      operationId: logout
+      summary: Sign out this client device
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.B0 (APIClient.k, DELETE)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ClientIdentity"
+      responses:
+        '200':
+          description: Parsed into `LogoutResult`.
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/account/current":
+    get:
+      tags:
+      - account
+      operationId: getCurrentUser
+      x-aura-source: retrofit AccountAPI.getCurrentUser
+      responses:
+        '200':
+          "$ref": "#/components/responses/CurrentUser"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - "/v5/account/current.json"
+  "/v5/account/update":
+    post:
+      tags:
+      - account
+      operationId: updateAccount
+      summary: Update account fields
+      description: The client sends one of three bodies (birthday, email, smart-suggestions opt-out), all wrapped in `user`.
+      x-aura-source: retrofit AccountAPI.updateBirthday / updateEmail / updateSmartSuggestions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - user
+              properties:
+                user:
+                  anyOf:
+                  - type: object
+                    properties:
+                      birthday:
+                        type:
+                        - string
+                        - 'null'
+                        format: date-time
+                  - type: object
+                    properties:
+                      email:
+                        type:
+                        - string
+                        - 'null'
+                        format: email
+                  - type: object
+                    properties:
+                      smart_suggestions_off:
+                        type:
+                        - boolean
+                        - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/CurrentUser"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - "/v5/account/update.json"
+  "/v5/account/confirm_email_with_code":
+    post:
+      tags:
+      - account
+      operationId: confirmEmailWithCode
+      x-aura-source: retrofit AccountAPI.confirmEmailWithCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/CurrentUser"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - "/v5/account/confirm_email_with_code.json"
+  "/v5/account/resend_verification_email":
+    post:
+      tags:
+      - account
+      operationId: resendVerificationEmail
+      x-aura-source: retrofit AccountAPI.resendVerificationEmail
+      responses:
+        '200':
+          "$ref": "#/components/responses/CurrentUser"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - "/v5/account/resend_verification_email.json"
+  "/v5/account/in_app_promo_opt_out.json":
+    post:
+      tags:
+      - account
+      operationId: inAppPromoOptOut
+      x-aura-source: retrofit AccountAPI.inAppPromoOptOut
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/account/delete":
+    delete:
+      tags:
+      - account
+      operationId: deleteAccount
+      x-aura-source: retrofit AccountAPI.deleteAccount
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/assets.json":
+    get:
+      tags:
+      - activities
+      operationId: getActivityAssets
+      x-aura-source: retrofit ActivityAPI.assets
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      - "$ref": "#/components/parameters/Limit"
+      - "$ref": "#/components/parameters/Cursor"
+      responses:
+        '200':
+          "$ref": "#/components/responses/AssetList"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/copy.json":
+    post:
+      tags:
+      - activities
+      operationId: copyActivityToFrame
+      x-aura-source: retrofit ActivityAPI.copyToFrame
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      - name: frame_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}":
+    delete:
+      tags:
+      - activities
+      operationId: deleteActivity
+      x-aura-source: retrofit ActivityAPI.delete
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/albums/is_smart_album_generation_scheduled":
+    get:
+      tags:
+      - albums
+      operationId: isSmartAlbumGenerationScheduled
+      x-aura-source: retrofit AlbumAPI.isSmartAlbumGenerationScheduled
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  is_scheduled:
+                    type:
+                    - boolean
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/albums/schedule_smart_album_generation":
+    post:
+      tags:
+      - albums
+      operationId: scheduleSmartAlbumGeneration
+      x-aura-source: retrofit AlbumAPI.scheduleSmartAlbumGeneration
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/assets/{asset_id}.json":
+    get:
+      tags:
+      - assets
+      operationId: getAsset
+      x-aura-source: retrofit AssetAPI.asset
+      parameters:
+      - "$ref": "#/components/parameters/AssetId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Asset"
+        default:
+          "$ref": "#/components/responses/Error"
+    delete:
+      tags:
+      - assets
+      operationId: deleteAsset
+      summary: Delete one of your assets
+      description: 'Not in the Android app; it comes from third-party clients of the iOS app (`com.pushd.Framelord`), zmanowar/auraframes `AssetApi.delete_asset` and a public gist that deletes every asset on an account. Contrast `removeFrameAssets`, which only takes an asset off a frame. Live: `200` with an empty body; `getAsset` returned `404` and a lookup by local identifier found nothing within a second, and the S3 object stopped being publicly readable (anonymous `GET` went from `200` to `403`) just as fast.'
+      x-aura-source: external zmanowar/auraframes AssetApi.delete_asset
+      x-aura-observed: live
+      parameters:
+      - "$ref": "#/components/parameters/AssetId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/assets/destroy_by_local_identifier.json":
+    post:
+      tags:
+      - assets
+      operationId: destroyAssetByLocalIdentifier
+      summary: Delete one of your assets by the local identifier it was uploaded with
+      description: 'Not in the Android app; from zmanowar/auraframes `AssetApi.delete_asset`, which uses it for assets that have a local identifier. Live: same effect as `deleteAsset`: `200` with an empty body, the asset `404`s, and its S3 object stops being publicly readable within a second.'
+      x-aura-source: external zmanowar/auraframes AssetApi.delete_asset
+      x-aura-observed: live
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - local_identifier
+              properties:
+                local_identifier:
+                  type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/assets/crop.json":
+    post:
+      tags:
+      - assets
+      operationId: cropAsset
+      x-aura-source: retrofit AssetAPI.crop
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CropRequest"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Asset"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/attachments/applicable_frames_for_asset.json":
+    get:
+      tags:
+      - attachments
+      operationId: getApplicableFramesForAsset
+      x-aura-source: retrofit AttachmentAPI.applicableFramesForAsset
+      parameters:
+      - name: asset_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: local_identifier
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applicable_frame_ids:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: string
+                      format: uuid
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/attachments/batch_delete.json":
+    post:
+      tags:
+      - attachments
+      operationId: batchDeleteAttachments
+      x-aura-source: retrofit AttachmentAPI.batchDelete
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - ids
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/attachments/batch_upsert.json":
+    post:
+      tags:
+      - attachments
+      operationId: batchUpsertAttachments
+      summary: Create or update captions/attachments on an asset across frames
+      x-aura-source: retrofit AttachmentAPI.createOrUpdate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/BatchUpsertAttachmentRequest"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  attachments:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Attachment"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/calendar_event_reminders":
+    post:
+      tags:
+      - calendar
+      operationId: createCalendarEventReminder
+      x-aura-source: retrofit CalendarEventReminderAPI.createCalendarEventReminder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description:
+                  type:
+                  - string
+                  - 'null'
+                event_date:
+                  type:
+                  - string
+                  - 'null'
+                event_type:
+                  type:
+                  - string
+                  - 'null'
+                target_user_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/calendar_event_reminders/import":
+    post:
+      tags:
+      - calendar
+      operationId: importCalendarEventReminders
+      x-aura-source: retrofit CalendarEventReminderAPI.importCalendarEventReminders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                calendar_event_reminders:
+                  type:
+                  - array
+                  - 'null'
+                  items:
+                    type: object
+                    properties:
+                      event_date:
+                        type:
+                        - string
+                        - 'null'
+                      event_type:
+                        type:
+                        - string
+                        - 'null'
+                      name:
+                        type:
+                        - string
+                        - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/add.json":
+    post:
+      tags:
+      - contributors
+      operationId: inviteContributor
+      x-aura-source: retrofit ContributorAPI.sendInvite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - frame_id
+              properties:
+                frame_id:
+                  type: string
+                  format: uuid
+                name:
+                  type:
+                  - string
+                  - 'null'
+                email:
+                  type:
+                  - string
+                  - 'null'
+                phone_number:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  branch_url:
+                    type:
+                    - string
+                    - 'null'
+                  contributor_token_id:
+                    type:
+                    - string
+                    - 'null'
+                    format: uuid
+                  frame:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Frame"
+                    - type: 'null'
+                  message:
+                    type:
+                    - string
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/cancel.json":
+    post:
+      tags:
+      - contributors
+      operationId: cancelContributorInvite
+      x-aura-source: retrofit ContributorAPI.cancelInvite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - frame_id
+              properties:
+                frame_id:
+                  type: string
+                  format: uuid
+                email:
+                  type:
+                  - string
+                  - 'null'
+                phone_number:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/confirm.json":
+    post:
+      tags:
+      - contributors
+      operationId: confirmContributor
+      summary: Accept a frame invite token
+      x-aura-source: retrofit ContributorAPI.confirmContributor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - token
+              properties:
+                token:
+                  type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames.json":
+    get:
+      tags:
+      - frames
+      operationId: listFrames
+      summary: List the user's frames
+      x-aura-source: legacy com.pushd.client.util.ClientAPI (APIClient.e, GET, GetFramesResult)
+      parameters:
+      - name: include_current_print_set
+        in: query
+        schema:
+          type: boolean
+      - name: include_recent_assets
+        in: query
+        schema:
+          type: boolean
+      - name: include_shared_albums
+        in: query
+        schema:
+          type: boolean
+      - name: eligible_promo
+        in: query
+        description: The app sends the literal `2022-12-14`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Parsed by hand in `GetFramesResult.parse`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - frames
+                properties:
+                  frames:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Frame"
+                  gift_frames:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Frame"
+                  user_pending_tokens:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: string
+                  promo:
+                    type:
+                    - object
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      tags:
+      - frames
+      operationId: createFrame
+      summary: Register a new physical frame to the account
+      description: Called during frame setup with the frame's hardware ID and serial.
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.I0 (APIClient.k, POST, PostFrameResult)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                frame:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    hw_serial:
+                      type: string
+                    name:
+                      type:
+                      - string
+                      - 'null'
+                    wifi_network:
+                      type:
+                      - string
+                      - 'null'
+                    orientation:
+                      type:
+                      - integer
+                      - 'null'
+                    matting_color:
+                      type:
+                      - string
+                      - 'null'
+                    trim_color:
+                      type:
+                      - string
+                      - 'null'
+                  required:
+                  - id
+                  - hw_serial
+                forced_wifi:
+                  type:
+                  - boolean
+                  - 'null'
+                skip_gift_delivery:
+                  type:
+                  - boolean
+                  - 'null'
+                apply_frame_gift_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                apply_rma:
+                  type:
+                  - boolean
+                  - 'null'
+              required:
+              - frame
+      responses:
+        '200':
+          "$ref": "#/components/responses/PostFrame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}.json":
+    get:
+      tags:
+      - frames
+      operationId: getFrame
+      x-aura-source: retrofit FrameAPI.frame
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+    put:
+      tags:
+      - frames
+      operationId: updateFrame
+      summary: Update frame properties
+      description: "`FrameAPI.updateFrame` sends an arbitrary property map under `frame`; `updateFrameSettings` sends `{frame: {letterbox_style}}`. Property names match the `Frame` schema."
+      x-aura-source: retrofit FrameAPI.updateFrame / updateFrameSettings
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - frame
+              properties:
+                frame:
+                  type: object
+                  additionalProperties: true
+                  properties:
+                    letterbox_style:
+                      type:
+                      - string
+                      - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+    delete:
+      tags:
+      - frames
+      operationId: deleteFrame
+      summary: Remove a frame from the account
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.T0 (APIClient.j, DELETE, Frame)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/assets.json":
+    get:
+      tags:
+      - frames
+      operationId: getFrameAssets
+      x-aura-source: retrofit FrameAPI.assets
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: filter
+        in: query
+        description: "`selected` = shown in the slideshow; `unselected` = in the frame's photo set but hidden via `exclude_asset`; `all` = both."
+        schema:
+          type: string
+          enum:
+          - all
+          - selected
+          - unselected
+      - name: user_id
+        in: query
+        description: Restrict to assets contributed by this user (matches both `asset.user_id` and `asset_settings[].added_by_id`). The server filters each page after fetching it, so a page can come back with an empty `assets` array and a non-null `next_page_cursor`; keep following the cursor until it is absent. With `count=true`, `count` is the filtered total, not the page size.
+        x-aura-observed: live
+        schema:
+          type: string
+          format: uuid
+      - "$ref": "#/components/parameters/Limit"
+      - "$ref": "#/components/parameters/Cursor"
+      - "$ref": "#/components/parameters/Count"
+      responses:
+        '200':
+          "$ref": "#/components/responses/AssetList"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - POST /v5/frames/{frame_id}/assets.json with `cursor` and `user_id` in a JSON body (`ClientAPI.f0`)
+  "/v5/frames/{frame_id}/select_asset":
+    post:
+      tags:
+      - frames
+      operationId: selectFrameAssets
+      summary: Add assets to a frame's slideshow
+      description: 'Adds assets to the frame, or puts back into the slideshow an asset previously hidden with `exclude_asset`. Selected assets have `asset_settings[].selected = true`. Live: applied asynchronously. A freshly uploaded asset was not yet on the frame right after the `200` and showed as selected about 3-5 s later, so poll before relying on it.'
+      x-aura-source: retrofit FrameAPI.selectAsset
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        "$ref": "#/components/requestBodies/AssetList"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - "/v5/frames/{frame_id}/select_asset.json"
+      x-aura-observed: live
+  "/v5/frames/{frame_id}/exclude_asset":
+    post:
+      tags:
+      - frames
+      operationId: excludeFrameAssets
+      summary: Hide assets from a frame's slideshow
+      description: The asset stays in the frame's photo set (it is listed under `filter=unselected`) but is no longer shown. Reversible with `select_asset`. Contrast `remove_asset`, which takes the asset off the frame.
+      x-aura-source: retrofit FrameAPI.excludeAsset
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        "$ref": "#/components/requestBodies/AssetList"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/remove_asset":
+    post:
+      tags:
+      - frames
+      operationId: removeFrameAssets
+      summary: Remove assets from a frame
+      description: 'Takes the asset off the frame entirely, unlike `exclude_asset`. Not exercised by the test suite. Live: the asset no longer appears on the frame at all afterwards, not even under `filter=all`.'
+      x-aura-source: retrofit FrameAPI.removeAsset
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        "$ref": "#/components/requestBodies/AssetList"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-legacy-paths:
+      - '/v5/frames/{frame_id}/remove_asset.json (adds `hide_from_playlist: "true"`)'
+      x-aura-observed: live
+  "/v5/frames/{frame_id}/{direction}.json":
+    post:
+      tags:
+      - frames
+      operationId: navigateFrame
+      summary: Send a navigation command to the frame
+      description: "`direction` is a path segment chosen by the caller. The legacy client uses `goto` (`/v5/frames/{frame_id}/goto.json`); other values were not recovered."
+      x-aura-source: retrofit FrameAPI.goTo
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: direction
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                command_id:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/smart_albums":
+    get:
+      tags:
+      - frames
+      operationId: getFrameSmartAlbums
+      x-aura-source: retrofit FrameAPI.getSmartAlbums
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: type
+        in: query
+        description: Smart album subtypes filter.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlists:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Playlist"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/remove_playlist.json":
+    post:
+      tags:
+      - frames
+      operationId: removeFramePlaylist
+      x-aura-source: retrofit FrameAPI.removePlaylist
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playlist_id:
+                  type:
+                  - string
+                  - 'null'
+                album_local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                album_name:
+                  type:
+                  - string
+                  - 'null'
+                source_id:
+                  type:
+                  - string
+                  - 'null'
+                keep_assets:
+                  type:
+                  - boolean
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/reconfigure.json":
+    post:
+      tags:
+      - frames
+      operationId: reconfigureFrame
+      summary: Put the frame into Wi-Fi reconfiguration mode
+      x-aura-source: retrofit FrameAPI.reconfigure
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/cancel_reconfigure.json":
+    post:
+      tags:
+      - frames
+      operationId: cancelReconfigureFrame
+      x-aura-source: retrofit FrameAPI.cancelReconfigure
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/request_content":
+    post:
+      tags:
+      - frames
+      operationId: requestFrameContent
+      summary: Ask a frame member to add photos
+      x-aura-source: retrofit FrameAPI.sendPhotoRequest
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type:
+                  - string
+                  - 'null'
+                user_id:
+                  type:
+                  - string
+                  - 'null'
+                  description: Recipient user ID.
+      responses:
+        '200':
+          description: The client reads only the HTTP status (`Response<?>`).
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/asset_counts.json":
+    get:
+      tags:
+      - frames
+      operationId: getFrameMemberAssetCounts
+      x-aura-source: retrofit FrameAPI.getMemberAssetCounts
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_counts:
+                    type:
+                    - object
+                    - 'null'
+                    description: Asset count keyed by user ID.
+                    additionalProperties:
+                      type: integer
+                  user_last_selected:
+                    type:
+                    - object
+                    - 'null'
+                    x-aura-observed: live
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/invite_suggestions.json":
+    get:
+      tags:
+      - frames
+      operationId: getFrameInviteSuggestions
+      x-aura-source: retrofit FrameAPI.getInviteSuggestions
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invite_suggestions:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/InviteSuggestion"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/google_photos_ambient_device":
+    parameters:
+    - "$ref": "#/components/parameters/FrameId"
+    get:
+      tags:
+      - ambient
+      operationId: getAmbientDevice
+      x-aura-source: retrofit AmbientDeviceAPI.getDevice
+      responses:
+        '200':
+          "$ref": "#/components/responses/AmbientDevice"
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      tags:
+      - ambient
+      operationId: getOrCreateAmbientDevice
+      x-aura-source: retrofit AmbientDeviceAPI.getOrCreateDevice
+      responses:
+        '200':
+          "$ref": "#/components/responses/AmbientDevice"
+        default:
+          "$ref": "#/components/responses/Error"
+    delete:
+      tags:
+      - ambient
+      operationId: deleteAmbientDevice
+      x-aura-source: retrofit AmbientDeviceAPI.deleteDevice
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/google_photos_ambient_device/sync_all":
+    post:
+      tags:
+      - ambient
+      operationId: syncAllAmbientDevice
+      x-aura-source: retrofit AmbientDeviceAPI.syncAll
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/google_photos_ambient_device/sync_now":
+    post:
+      tags:
+      - ambient
+      operationId: syncNowAmbientDevice
+      x-aura-source: retrofit AmbientDeviceAPI.syncNow
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/AmbientDevice"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_gifts.json":
+    post:
+      tags:
+      - gifts
+      operationId: createFrameGift
+      x-aura-source: retrofit FrameGiftAPI.createGift
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                analytics_type:
+                  type:
+                  - string
+                  - 'null'
+                frame_gift_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_gifts/{gift_id}.json":
+    put:
+      tags:
+      - gifts
+      operationId: updateFrameGift
+      description: "`saveGiftMessage` sends `gift_message`/`selected_asset_local_identifier`; `updateGift` sends recipient name and skip flags."
+      x-aura-source: retrofit FrameGiftAPI.saveGiftMessage / updateGift
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                gift_message:
+                  type:
+                  - string
+                  - 'null'
+                selected_asset_local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                recipient_name:
+                  type:
+                  - string
+                  - 'null'
+                skipped_invites:
+                  type:
+                  - boolean
+                  - 'null'
+                skipped_message:
+                  type:
+                  - boolean
+                  - 'null'
+                skipped_photos:
+                  type:
+                  - boolean
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_gifts/{gift_id}/schedule_claim_code_email.json":
+    post:
+      tags:
+      - gifts
+      operationId: scheduleClaimCodeReminder
+      x-aura-source: retrofit FrameGiftAPI.scheduleClaimCodeReminder
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                send_claim_code_reminder_after:
+                  type:
+                  - string
+                  - 'null'
+                  format: date-time
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: createSlideshowGift
+      x-aura-source: retrofit SlideshowGiftAPI.createSlideshowGift
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                recipient_name:
+                  type:
+                  - string
+                  - 'null'
+                source_frame_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                target_user_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                target_user_birthday_day:
+                  type:
+                  - integer
+                  - 'null'
+                target_user_birthday_month:
+                  type:
+                  - integer
+                  - 'null'
+                title:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}.json":
+    patch:
+      tags:
+      - slideshow-gifts
+      operationId: updateSlideshowGift
+      x-aura-source: retrofit SlideshowGiftAPI.updateSlideshowGift
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                slideshow_data:
+                  type:
+                  - object
+                  - 'null'
+                  description: "`com.pushd.frame.model.SlideshowData`; fields not enumerated here."
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/activate.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: activateSlideshowGift
+      x-aura-source: retrofit SlideshowGiftAPI.activateSlideshowGift
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/invite_entire_frame.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: inviteEntireFrameToSlideshowGift
+      x-aura-source: retrofit SlideshowGiftAPI.inviteEntireFrame
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type:
+                    - object
+                    - 'null'
+                    properties:
+                      invited:
+                        type:
+                        - array
+                        - 'null'
+                        items:
+                          type: object
+                          properties:
+                            first_name:
+                              type:
+                              - string
+                              - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/override_delivery_date.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: overrideSlideshowGiftDeliveryDate
+      x-aura-source: retrofit SlideshowGiftAPI.overrideSlideshowGiftDeliveryDate
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                delivers_on:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/record_video_play.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: recordSlideshowGiftVideoPlay
+      x-aura-source: retrofit SlideshowGiftAPI.recordSlideshowGiftVideoPlay
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/render.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: renderSlideshowGiftVideo
+      x-aura-source: retrofit SlideshowGiftAPI.requestRenderSlideshowGiftVideo
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/schedule_if_needed.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: scheduleSlideshowGiftIfNeeded
+      x-aura-source: retrofit SlideshowGiftAPI.scheduleSlideshowGiftIfNeeded
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/discount_code.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: getSlideshowPurchaseFrameOffer
+      x-aura-source: retrofit SlideshowGiftAPI.slideshowPurchaseFrameOffer
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type:
+                    - object
+                    - 'null'
+                    properties:
+                      offer:
+                        type:
+                        - object
+                        - 'null'
+                        properties:
+                          currency:
+                            type:
+                            - string
+                            - 'null'
+                          discount_amount:
+                            type:
+                            - string
+                            - 'null'
+                          discount_code:
+                            type:
+                            - string
+                            - 'null'
+                          shop_url:
+                            type:
+                            - string
+                            - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/slideshow_gifts/{gift_id}/update_scheduled.json":
+    post:
+      tags:
+      - slideshow-gifts
+      operationId: updateSlideshowGiftScheduled
+      x-aura-source: retrofit SlideshowGiftAPI.updateSlideshowGiftIsScheduled
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scheduled:
+                  type:
+                  - boolean
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/network_birthdays.json":
+    get:
+      tags:
+      - birthdays
+      operationId: getNetworkBirthdays
+      x-aura-source: retrofit NetworkBirthdayAPI.getNetworkBirthdays
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  network_birthdays:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/NetworkBirthday"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/settings":
+    get:
+      tags:
+      - notifications
+      operationId: getNotificationSettings
+      x-aura-source: retrofit NotificationAPI.getSettings
+      responses:
+        '200':
+          description: 'Parsed into `NotificationAPI.NotificationSettingsResponse`. Per-frame settings objects carry `general` and `smart_suggestions`, each `{disabled: boolean}`; the envelope key was not recovered.'
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/update_setting.json":
+    post:
+      tags:
+      - notifications
+      operationId: updateNotificationSetting
+      x-aura-source: retrofit NotificationAPI.updateSetting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type:
+                  - string
+                  - 'null'
+                  enum:
+                  - General
+                  - SmartSuggestions
+                  -
+                disable:
+                  type:
+                  - boolean
+                  - 'null'
+                frame_ids:
+                  type:
+                  - array
+                  - 'null'
+                  items:
+                    type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/{playlist_id}/assets.json":
+    get:
+      tags:
+      - playlists
+      operationId: getPlaylistAssets
+      x-aura-source: retrofit PlaylistAPI.assetsForPlaylist
+      parameters:
+      - name: playlist_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: frame_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - "$ref": "#/components/parameters/Limit"
+      - "$ref": "#/components/parameters/Cursor"
+      - "$ref": "#/components/parameters/Count"
+      responses:
+        '200':
+          "$ref": "#/components/responses/AssetList"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources.json":
+    get:
+      tags:
+      - sources
+      operationId: listSources
+      x-aura-source: legacy com.pushd.client.util.ClientAPI (APIClient.d, GET, root `sources`)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sources:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Source"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/authorize_google_ambient":
+    post:
+      tags:
+      - sources
+      operationId: authorizeGoogleAmbient
+      x-aura-source: retrofit SourceAPI.authorizeGoogleAmbient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - authorization_code
+              properties:
+                authorization_code:
+                  type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Source"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/google_access_token_ambient":
+    post:
+      tags:
+      - sources
+      operationId: getGoogleAmbientAccessToken
+      x-aura-source: retrofit SourceAPI.getGoogleAmbientAccessToken
+      responses:
+        '200':
+          description: Google OAuth access token the app then uses against `photosambient.googleapis.com`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type:
+                    - string
+                    - 'null'
+                  expires_in:
+                    type:
+                    - integer
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/contributors.json":
+    post:
+      tags:
+      - text-to-frame
+      operationId: createTextToFrameContributor
+      x-aura-source: retrofit TextToFrameAPI.createContributor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone_number:
+                  type:
+                  - string
+                  - 'null'
+                  description: E.164 phone number.
+                frame_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                contributor_token_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/dedicated_frame_phone_numbers":
+    post:
+      tags:
+      - text-to-frame
+      operationId: createFramePhoneNumber
+      x-aura-source: retrofit TextToFrameAPI.createFramePhoneNumber
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - frame_id
+              properties:
+                frame_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DedicatedFramePhoneNumber"
+        default:
+          "$ref": "#/components/responses/Error"
+    delete:
+      tags:
+      - text-to-frame
+      operationId: deleteFramePhoneNumber
+      x-aura-source: retrofit TextToFrameAPI.deleteFramePhoneNumber
+      parameters:
+      - name: frame_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/standard_account_texters":
+    post:
+      tags:
+      - text-to-frame
+      operationId: updateTexterPhoneNumber
+      summary: Register the user's own phone number for text-to-frame
+      x-aura-source: retrofit TextToFrameAPI.updatePhoneNumber
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                standard_account_texter:
+                  type:
+                  - object
+                  - 'null'
+                  properties:
+                    digits:
+                      type:
+                      - string
+                      - 'null'
+                      description: E.164 phone number.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type:
+                    - string
+                    - 'null'
+                    format: uuid
+                  verification_required:
+                    type:
+                    - boolean
+                    - 'null'
+                  verification_skip:
+                    type:
+                    - boolean
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/standard_account_texters/{texter_id}":
+    delete:
+      tags:
+      - text-to-frame
+      operationId: deleteTexterPhoneNumber
+      x-aura-source: retrofit TextToFrameAPI.deletePhoneNumber
+      parameters:
+      - "$ref": "#/components/parameters/TexterId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/standard_account_texters/{texter_id}/verification":
+    post:
+      tags:
+      - text-to-frame
+      operationId: verifyTexterPhoneNumber
+      x-aura-source: retrofit TextToFrameAPI.verifyPhoneNumber
+      parameters:
+      - "$ref": "#/components/parameters/TexterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/standard_account_texters/{texter_id}/marketing_consent":
+    post:
+      tags:
+      - text-to-frame
+      operationId: consentToMarketingMessages
+      x-aura-source: retrofit TextToFrameAPI.consentToMarketingMessages
+      parameters:
+      - "$ref": "#/components/parameters/TexterId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/text_to_frame/standard_account_texters/{texter_id}/switchboard":
+    post:
+      tags:
+      - text-to-frame
+      operationId: sendRcsSwitchboardMessage
+      x-aura-source: retrofit TextToFrameAPI.sendRCSSwitchboardMessage
+      parameters:
+      - "$ref": "#/components/parameters/TexterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action_type:
+                  type:
+                  - string
+                  - 'null'
+                action_meta:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/storage/sign_request":
+    post:
+      tags:
+      - storage
+      operationId: signStorageRequest
+      summary: Have the backend sign an object-storage request (photo/video upload)
+      x-aura-source: manual defpackage.df0.e (BackendRequestSigner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - request
+              properties:
+                request:
+                  "$ref": "#/components/schemas/StorageRequest"
+                is_b2:
+                  type:
+                  - boolean
+                  - 'null'
+                  description: Target Backblaze B2 rather than the default store.
+      responses:
+        '200':
+          description: Signed request to send to the storage endpoint.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request:
+                    anyOf:
+                    - "$ref": "#/components/schemas/StorageRequest"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/account/password_reset.json":
+    post:
+      tags:
+      - account
+      operationId: requestPasswordReset
+      summary: Email a password-reset link
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.U (APIClient.j, POST, none)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+              required:
+              - email
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/account/never_prompt_for_app_review.json":
+    post:
+      tags:
+      - account
+      operationId: neverPromptForAppReview
+      summary: Stop asking this user for an app-store review
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.F0 (APIClient.k, POST, EmptyModel)
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/account/add_email_to_mailchimp.json":
+    post:
+      tags:
+      - account
+      operationId: addEmailToMailingList
+      summary: Subscribe an email address to Aura's marketing list
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.H0 (APIClient.k, POST, EmptyModel)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+              required:
+              - email
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/installations/create.json":
+    put:
+      tags:
+      - installations
+      operationId: createInstallation
+      summary: Register this app install for push notifications
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.K (APIClient.k, PUT, Installation)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                installation:
+                  "$ref": "#/components/schemas/Installation"
+              required:
+              - installation
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  installation:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Installation"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/activities.json":
+    get:
+      tags:
+      - activities
+      operationId: listFrameActivities
+      summary: A frame's activity feed
+      description: Users, assets, faces and playlists referenced by the activities are side-loaded in top-level arrays.
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.d0 (APIClient.e, GET, FrameActivitiesResult)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: eligible_promo
+        in: query
+        schema:
+          type: string
+          format: date
+        description: Promo-eligibility cutoff; the app sends `2022-12-14`.
+      - name: limit
+        in: query
+        schema:
+          type: integer
+        description: The app sends `10`.
+      - "$ref": "#/components/parameters/Cursor"
+      responses:
+        '200':
+          description: OK (`FrameActivitiesResult`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activities:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Activity"
+                  users:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/User"
+                  assets:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Asset"
+                  faces:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Face"
+                  playlists:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      "$ref": "#/components/schemas/Playlist"
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - activities
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/comments.json":
+    get:
+      tags:
+      - activities
+      operationId: listActivityComments
+      summary: Comments on an activity
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.V (APIClient.e, GET, CommentsResult)
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      - "$ref": "#/components/parameters/Cursor"
+      responses:
+        '200':
+          description: OK (`CommentsResult`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  comments:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Comment"
+                  users:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/User"
+                  count:
+                    type:
+                    - integer
+                    - 'null'
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - comments
+                - users
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/create_comment.json":
+    post:
+      tags:
+      - activities
+      operationId: createActivityComment
+      summary: Comment on an activity
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.G (APIClient.k, POST, Comment)
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+              required:
+              - content
+      responses:
+        '200':
+          description: OK (`Comment`; the client also accepts the object unwrapped)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  comment:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Comment"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/remove_comment.json":
+    post:
+      tags:
+      - activities
+      operationId: removeActivityComment
+      summary: Delete a comment
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.M0 (APIClient.k, POST, ActivityModel)
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                comment_id:
+                  type: string
+              required:
+              - comment_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Activity"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/create_reaction.json":
+    post:
+      tags:
+      - activities
+      operationId: createActivityReaction
+      summary: React to an activity
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.X0 -> x0 (APIClient.k, POST, ActivityModel)
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  description: Reaction type.
+              required:
+              - type
+      responses:
+        '200':
+          "$ref": "#/components/responses/Activity"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/activities/{activity_id}/remove_reaction.json":
+    post:
+      tags:
+      - activities
+      operationId: removeActivityReaction
+      summary: Remove a reaction
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.P0 -> x0 (APIClient.k, POST, ActivityModel)
+      parameters:
+      - "$ref": "#/components/parameters/ActivityId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  description: Reaction type.
+              required:
+              - type
+      responses:
+        '200':
+          "$ref": "#/components/responses/Activity"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications.json":
+    get:
+      tags:
+      - notifications
+      operationId: listNotifications
+      summary: The user's notification inbox
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.o0 (APIClient.f, GET, Notification list, root `notifications`)
+      parameters:
+      - "$ref": "#/components/parameters/Cursor"
+      - name: mark_as_viewed
+        in: query
+        schema:
+          type: boolean
+        description: Mark the returned notifications as viewed.
+      - name: exclude_frame
+        in: query
+        schema:
+          type: boolean
+        description: The app always sends `true`.
+      - name: exclude_activity
+        in: query
+        schema:
+          type: boolean
+        description: The app always sends `true`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Notification"
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    description: Observed only as null in live testing; type unknown.
+                    x-aura-observed: live
+                required:
+                - notifications
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/num_unviewed.json":
+    get:
+      tags:
+      - notifications
+      operationId: getUnviewedNotificationCounts
+      summary: Badge counts
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.p0 (APIClient.e, GET, GetNumUnviewedNotificationsResult)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inbox_badge_count:
+                    type: integer
+                  frame_badge_counts:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                    description: Unviewed count per frame ID.
+                  app_badge_count:
+                    type:
+                    - integer
+                    - 'null'
+                    x-aura-observed: live
+                  num_unviewed_notifications:
+                    type:
+                    - integer
+                    - 'null'
+                    x-aura-observed: live
+                required:
+                - inbox_badge_count
+                - frame_badge_counts
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/mark_all_as_viewed.json":
+    post:
+      tags:
+      - notifications
+      operationId: markAllNotificationsViewed
+      summary: Mark the inbox viewed
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.C0 (APIClient.k, POST, CountResult)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                as_of_date:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+                exclude_activity:
+                  type:
+                  - boolean
+                  - 'null'
+              required:
+              - as_of_date
+      responses:
+        '200':
+          "$ref": "#/components/responses/Count"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/mark_all_frame_activity_notifications_as_viewed.json":
+    post:
+      tags:
+      - notifications
+      operationId: markFrameActivityNotificationsViewed
+      summary: Mark one frame's activity notifications viewed
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.D0 (APIClient.k, POST, CountResult)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                as_of_date:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+                frame_id:
+                  type: string
+                  format: uuid
+              required:
+              - as_of_date
+              - frame_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Count"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/{notification_id}/mark_as_opened.json":
+    post:
+      tags:
+      - notifications
+      operationId: markNotificationOpened
+      summary: Mark a notification opened
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.E0 (APIClient.k, POST, Notification)
+      parameters:
+      - "$ref": "#/components/parameters/NotificationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                exclude_frame:
+                  type:
+                  - boolean
+                  - 'null'
+      responses:
+        '200':
+          description: OK (`Notification`; the client also accepts the object unwrapped)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notification:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Notification"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/notifications/{notification_id}/assets.json":
+    get:
+      tags:
+      - notifications
+      operationId: getNotificationAssets
+      summary: Photos a notification refers to
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.n0 (APIClient.e, GET, GetNotificationAssetsResult)
+      parameters:
+      - "$ref": "#/components/parameters/NotificationId"
+      - name: frame_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Asset"
+                  asset_settings:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FrameAssetSetting"
+                required:
+                - assets
+                - asset_settings
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists.json":
+    get:
+      tags:
+      - playlists
+      operationId: listPlaylists
+      summary: List albums/playlists
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.u0 (APIClient.d, GET, Playlist list, root `playlists`)
+      parameters:
+      - name: source_id
+        in: query
+        schema:
+          type: string
+        description: Restrict to one photo source.
+      responses:
+        '200':
+          "$ref": "#/components/responses/Playlists"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/blocked.json":
+    get:
+      tags:
+      - playlists
+      operationId: listBlockedPlaylists
+      summary: Albums blocked from smart suggestions
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.Y (APIClient.d, GET, Playlist list, root `playlists`)
+      responses:
+        '200':
+          "$ref": "#/components/responses/Playlists"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/details.json":
+    get:
+      tags:
+      - playlists
+      operationId: getPlaylistDetails
+      summary: An album's photos and hidden/repositioned counts
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.t0 (APIClient.e, GET, PlaylistDetailsResult)
+      parameters:
+      - name: id
+        in: query
+        schema:
+          type: string
+          format: uuid
+        description: Playlist ID. Use this or `local_identifier` + `source_id`.
+      - name: local_identifier
+        in: query
+        schema:
+          type: string
+        description: On-device album identifier, with `source_id=current`.
+      - name: source_id
+        in: query
+        schema:
+          type: string
+        description: "`current` (this device) when selecting by `local_identifier`."
+      - "$ref": "#/components/parameters/Cursor"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Asset"
+                  count:
+                    type:
+                    - integer
+                    - 'null'
+                  hidden:
+                    "$ref": "#/components/schemas/PlaylistSubsetCount"
+                  reposition:
+                    "$ref": "#/components/schemas/PlaylistSubsetCount"
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - assets
+                - hidden
+                - reposition
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/excluded.json":
+    get:
+      tags:
+      - playlists
+      operationId: getPlaylistExcluded
+      summary: Photos excluded from an album
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.c0 (APIClient.e, GET, PlaylistExcludedDetailsResult)
+      parameters:
+      - name: id
+        in: query
+        schema:
+          type: string
+          format: uuid
+        description: Playlist ID. Use this or `local_identifier` + `source_id`.
+      - name: local_identifier
+        in: query
+        schema:
+          type: string
+        description: On-device album identifier, with `source_id=current`.
+      - name: source_id
+        in: query
+        schema:
+          type: string
+        description: "`current` (this device) when selecting by `local_identifier`."
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  excluded:
+                    type: array
+                    items:
+                      type: string
+                    description: Local identifiers of excluded photos.
+                  remote_count:
+                    type:
+                    - integer
+                    - 'null'
+                  hidden:
+                    "$ref": "#/components/schemas/PlaylistSubsetCount"
+                  reposition:
+                    "$ref": "#/components/schemas/PlaylistSubsetCount"
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - excluded
+                - hidden
+                - reposition
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/block.json":
+    post:
+      tags:
+      - playlists
+      operationId: blockPlaylist
+      summary: Block an album from smart suggestions
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.w -> y0 (APIClient.k, POST, Playlist)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playlist_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                album_local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                source_id:
+                  type:
+                  - string
+                  - 'null'
+                  description: "`current` for an on-device folder, otherwise the playlist's source."
+              description: Identify the playlist by `playlist_id`, or by `album_local_identifier` + `source_id`.
+      responses:
+        '200':
+          "$ref": "#/components/responses/Playlist"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/playlists/unblock.json":
+    post:
+      tags:
+      - playlists
+      operationId: unblockPlaylist
+      summary: Unblock an album
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.Y0 -> y0 (APIClient.k, POST, Playlist)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playlist_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                album_local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                source_id:
+                  type:
+                  - string
+                  - 'null'
+                  description: "`current` for an on-device folder, otherwise the playlist's source."
+              description: Identify the playlist by `playlist_id`, or by `album_local_identifier` + `source_id`.
+      responses:
+        '200':
+          "$ref": "#/components/responses/Playlist"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/add_playlist.json":
+    post:
+      tags:
+      - playlists
+      operationId: addFramePlaylist
+      summary: Add an album to a frame
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.t (APIClient.k, POST, EmptyModel)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                playlist_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                album_local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                source_id:
+                  type:
+                  - string
+                  - 'null'
+                  description: "`current` for an on-device folder, otherwise the playlist's source."
+                album_name:
+                  type:
+                  - string
+                  - 'null'
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/albums/replace.json":
+    post:
+      tags:
+      - albums
+      operationId: replaceDeviceAlbums
+      summary: Report this device's photo albums
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.d1 (APIClient.j, POST, none)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                albums:
+                  type: array
+                  items:
+                    "$ref": "#/components/schemas/AlbumScan"
+                device_id:
+                  type: string
+                scanned_at:
+                  type:
+                  - string
+                  - 'null'
+                  format: date-time
+                  description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+                verified:
+                  type:
+                  - string
+                  - 'null'
+                  enum:
+                  - 'true'
+                  -
+                  description: Sent as the string `true`.
+              required:
+              - albums
+              - device_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/create_shared_album.json":
+    post:
+      tags:
+      - frames
+      operationId: createSharedAlbum
+      summary: Create a shared album
+      description: Shared albums are modeled as frames (`frame_type` set) and come back as a `frame`.
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.L (APIClient.k, POST, PostFrameResult)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                frame:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    description:
+                      type:
+                      - string
+                      - 'null'
+                    representative_asset_id:
+                      type:
+                      - string
+                      - 'null'
+                      format: uuid
+                  required:
+                  - name
+              required:
+              - frame
+      responses:
+        '200':
+          "$ref": "#/components/responses/PostFrame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/select_shared_album.json":
+    post:
+      tags:
+      - frames
+      operationId: selectFrameSharedAlbum
+      summary: Show a shared album on a frame
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.W0 (APIClient.j, POST, none)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shared_album_id:
+                  type: string
+                  format: uuid
+              required:
+              - shared_album_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/remove_shared_album.json":
+    post:
+      tags:
+      - frames
+      operationId: removeFrameSharedAlbum
+      summary: Stop showing a shared album on a frame
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.R (APIClient.j, POST, none)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shared_album_id:
+                  type: string
+                  format: uuid
+              required:
+              - shared_album_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/goto.json":
+    post:
+      tags:
+      - frames
+      operationId: gotoFrameAsset
+      summary: Show a specific photo on the frame now
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.w0 (APIClient.j, POST, none)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                asset_id:
+                  type: string
+                  format: uuid
+                frame_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                impression_id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                  description: Random per request.
+                goto_time:
+                  type:
+                  - string
+                  - 'null'
+                  format: date-time
+                  description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+                swipe_direction:
+                  type: integer
+                  enum:
+                  - -1
+                  - 0
+                  - 1
+                  - 2
+                  description: "`ClientAPI.q`: -1 back, 0 replace, 1 forward, 2 unknown."
+                command_id:
+                  type:
+                  - string
+                  - 'null'
+                select_asset:
+                  type:
+                  - boolean
+                  - 'null'
+                redeliver_gift:
+                  type:
+                  - string
+                  - 'null'
+                  enum:
+                  - 'true'
+                  -
+                  description: Sent as the string `true` when set.
+              required:
+              - asset_id
+              - swipe_direction
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/resort.json":
+    post:
+      tags:
+      - frames
+      operationId: resortFrame
+      summary: Change slideshow order
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.f1 (APIClient.k, POST, EmptyModel)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: string
+                  enum:
+                  - shuffle
+                  - chronological
+                  description: "`SortMode.getName()`."
+              required:
+              - mode
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/replay_video.json":
+    post:
+      tags:
+      - frames
+      operationId: replayFrameVideo
+      summary: Replay the current video with sound
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.R0 (APIClient.k, POST, PushdModel)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                command_id:
+                  type:
+                  - string
+                  - 'null'
+                with_sound:
+                  type:
+                  - string
+                  - 'null'
+                  enum:
+                  - 'true'
+                  -
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/update_forced_wifi_state.json":
+    post:
+      tags:
+      - frames
+      operationId: updateFrameForcedWifiState
+      summary: Update forced-Wi-Fi setup state
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.e1 (APIClient.k, POST, PostFrameResult)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                forced_wifi_state:
+                  type: string
+                wifi_network:
+                  type:
+                  - string
+                  - 'null'
+              required:
+              - forced_wifi_state
+      responses:
+        '200':
+          "$ref": "#/components/responses/PostFrame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/registration_gift_and_rma_status.json":
+    get:
+      tags:
+      - frames
+      operationId: getFrameRegistrationStatus
+      summary: Registration, gift and RMA status during setup
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.i0 (APIClient.e, GET, FrameRegistrationResult)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: hw_serial
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  registered:
+                    type:
+                    - boolean
+                    - 'null'
+                  deleted:
+                    type:
+                    - boolean
+                    - 'null'
+                  frame_member:
+                    type:
+                    - boolean
+                    - 'null'
+                  forced_wifi_state:
+                    type:
+                    - string
+                    - 'null'
+                  has_pending_gift:
+                    type:
+                    - boolean
+                    - 'null'
+                  has_pending_gift_message:
+                    type:
+                    - boolean
+                    - 'null'
+                  member_count:
+                    type:
+                    - integer
+                    - 'null'
+                  photo_count:
+                    type:
+                    - integer
+                    - 'null'
+                  applicable_rma:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Frame"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/deliver_gift.json":
+    post:
+      tags:
+      - gifts
+      operationId: deliverFrameGift
+      summary: Deliver a pending gift to a frame
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.Q (APIClient.k, POST, PostFrameResult)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/PostFrame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/apply_gift.json":
+    post:
+      tags:
+      - gifts
+      operationId: applyFrameGift
+      summary: Claim a gift onto a frame
+      description: 'The body holds one key: `claim_code`, or `last_name` (see `add_frame/complete/c`).'
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.u (APIClient.k, POST, ApplyGiftResult)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                claim_code:
+                  type:
+                  - string
+                  - 'null'
+                last_name:
+                  type:
+                  - string
+                  - 'null'
+              minProperties: 1
+              maxProperties: 1
+      responses:
+        '200':
+          description: OK (`ApplyGiftResult`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  frame:
+                    "$ref": "#/components/schemas/Frame"
+                  applied_frame_gift:
+                    anyOf:
+                    - "$ref": "#/components/schemas/FrameGift"
+                    - type: 'null'
+                  did_apply_rma:
+                    type:
+                    - boolean
+                    - 'null'
+                  preview:
+                    type:
+                    - object
+                    - 'null'
+                    properties:
+                      total_asset_count:
+                        type:
+                        - integer
+                        - 'null'
+                      assets:
+                        type:
+                        - array
+                        - 'null'
+                        items:
+                          "$ref": "#/components/schemas/Asset"
+                required:
+                - frame
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/setup_sqs.json":
+    post:
+      tags:
+      - frames
+      operationId: setupFrameSqs
+      summary: Provision the frame's command queue
+      description: Used during frame setup; no body and the response is ignored.
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.z0 (APIClient.j, POST, none)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frames/{frame_id}/log_preflight":
+    get:
+      tags:
+      - frames
+      operationId: frameLogPreflight
+      summary: Ask whether the frame may upload logs
+      description: Frame firmware code shipped in the app; `frame_id` is the frame's hardware ID. Method inferred from an OkHttp builder with no body.
+      x-aura-source: manual com.pushd.frame.util.k (frame-side log uploader)
+      parameters:
+      - "$ref": "#/components/parameters/FrameId"
+      - name: log_kb_size
+        in: query
+        schema:
+          type: integer
+        required: true
+      - name: md5
+        in: query
+        schema:
+          type: string
+        required: true
+      - name: hw_serial
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok_to_log:
+                    type:
+                    - boolean
+                    - 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/assets/batch_update.json":
+    put:
+      tags:
+      - assets
+      operationId: batchUpdateAssets
+      summary: Create or update asset records after uploading files
+      description: 'Step 2 of a photo upload. Step 1 puts the JPEG in S3 bucket `images.senseapp.co` (`pushd-staging-assets` on staging), region `us-east-1`, at key `<random uuid>.jpg` with `Content-MD5` set and public read for `AllUsers`. The app gets S3 credentials from Cognito identity pool `us-east-1:b92826c0-8274-43db-abff-136977c13598`, or for accounts with the B2 video feature signs each storage request with `signStorageRequest`. Then this call registers the asset; add it to a frame with `selectFrameAssets`. Live: the response carried both `successes` and `ids`, and the new asset had image URLs within a second.'
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.c1 (APIClient.n, PUT, AssetSyncResult)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assets:
+                  type: array
+                  items:
+                    "$ref": "#/components/schemas/AssetUpload"
+                  minItems: 1
+              required:
+              - assets
+      responses:
+        '200':
+          description: OK (`AssetSyncResult`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  successes:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type:
+                          - string
+                          - 'null'
+                          format: uuid
+                        local_identifier:
+                          type:
+                          - string
+                          - 'null'
+                    description: Created asset IDs keyed by your `local_identifier`. Missing entries failed.
+                    x-aura-observed: live
+                  ids:
+                    type:
+                    - array
+                    - 'null'
+                    items:
+                      type: string
+                    description: Older response shape read by `ClientAPI.b1`.
+                    x-aura-observed: live
+        default:
+          "$ref": "#/components/responses/Error"
+      x-aura-observed: live
+  "/v5/assets/assets_for_local_identifiers.json":
+    post:
+      tags:
+      - assets
+      operationId: getAssetsForLocalIdentifiers
+      summary: Look up uploaded assets by local identifier
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.X (APIClient.j, POST, Asset list, root `assets`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                local_identifiers:
+                  type: array
+                  items:
+                    type: string
+              required:
+              - local_identifiers
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Asset"
+                required:
+                - assets
+        default:
+          "$ref": "#/components/responses/Error"
+      description: 'Identifiers with no match are omitted from `assets`. Live: a photo uploaded from another device was not found by its `local_identifier`, so the lookup appears scoped to the uploading device (`X-Client-Device-Id`).'
+      x-aura-observed: live
+  "/v5/assets/asset_for_local_identifier.json":
+    get:
+      tags:
+      - assets
+      operationId: getAssetForLocalIdentifier
+      summary: Look up one uploaded asset by local identifier
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.W (APIClient.d, GET, Asset)
+      parameters:
+      - name: local_identifier
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          "$ref": "#/components/responses/Asset"
+        default:
+          "$ref": "#/components/responses/Error"
+        '404':
+          "$ref": "#/components/responses/Error"
+      description: 'Returns `404` when no asset matches. Live: a photo uploaded from another device was not found by its `local_identifier`, so the lookup appears scoped to the uploading device (`X-Client-Device-Id`).'
+      x-aura-observed: live
+  "/v5/assets/update_taken_at_date.json":
+    post:
+      tags:
+      - assets
+      operationId: updateAssetTakenAt
+      summary: Change a photo's date
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.a1 (APIClient.k, POST, Asset)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                local_identifier:
+                  type:
+                  - string
+                  - 'null'
+                source_id:
+                  type:
+                  - string
+                  - 'null'
+                taken_at:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+                taken_at_granularity:
+                  type:
+                  - string
+                  - 'null'
+                  enum:
+                  - "Y"
+                  - YM
+                  - YMD
+                  -
+                  description: "`Asset.TakenAtGranularity`: year, month or day."
+              required:
+              - taken_at
+      responses:
+        '200':
+          "$ref": "#/components/responses/Asset"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/remove.json":
+    post:
+      tags:
+      - contributors
+      operationId: removeContributor
+      summary: Remove a member from a frame
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.N0 (APIClient.k, POST, Frame)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                frame_id:
+                  type: string
+                  format: uuid
+              required:
+              - user_id
+              - frame_id
+      responses:
+        '200':
+          "$ref": "#/components/responses/Frame"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/cancel_token.json":
+    post:
+      tags:
+      - contributors
+      operationId: cancelContributorToken
+      summary: Revoke an invite token
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.N (APIClient.j, POST, none)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+              required:
+              - token
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_contributors/retrieve_frame.json":
+    get:
+      tags:
+      - contributors
+      operationId: previewInvite
+      summary: Preview the frame an invite token is for
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.U0 (APIClient.e, GET, RetrieveFrameResult)
+      parameters:
+      - name: token
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  frame:
+                    "$ref": "#/components/schemas/Frame"
+                  inviting_user:
+                    "$ref": "#/components/schemas/User"
+                  preview:
+                    type: object
+                    properties:
+                      total_asset_count:
+                        type: integer
+                      assets:
+                        type: array
+                        items:
+                          "$ref": "#/components/schemas/Asset"
+                    required:
+                    - total_asset_count
+                    - assets
+                required:
+                - frame
+                - inviting_user
+                - preview
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/frame_gifts/{gift_id}":
+    delete:
+      tags:
+      - gifts
+      operationId: deleteFrameGift
+      summary: Delete a frame gift
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.P (APIClient.k, DELETE, EmptyModel)
+      parameters:
+      - "$ref": "#/components/parameters/GiftId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Ignored"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/orders/lookup_by_token.json":
+    get:
+      tags:
+      - orders
+      operationId: lookupOrderByToken
+      summary: Look up a shop order by token
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.q0 (APIClient.e, GET, Order)
+      parameters:
+      - name: token
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shipped_to:
+                    anyOf:
+                    - "$ref": "#/components/schemas/Order"
+                    - type: 'null'
+                description: "`Order.getJSONRootName()` is `shipped_to`; the client also accepts the order unwrapped."
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/orders/lookup_item_by_qr_token.json":
+    get:
+      tags:
+      - orders
+      operationId: lookupOrderItemByQrToken
+      summary: Look up an order item from a box QR code
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.r0 (APIClient.e, GET, OrderItem)
+      parameters:
+      - name: qr_token
+        in: query
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order_item:
+                    anyOf:
+                    - "$ref": "#/components/schemas/OrderItem"
+                    - type: 'null'
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/{source_id}/assets.json":
+    get:
+      tags:
+      - sources
+      operationId: listSourceAssets
+      summary: Photos from a connected source
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.S (APIClient.e, GET, FetchSourceAssetsResult)
+      parameters:
+      - "$ref": "#/components/parameters/SourceId"
+      - "$ref": "#/components/parameters/Cursor"
+      - name: fields[]
+        in: query
+        schema:
+          type: array
+          items:
+            type: string
+        style: form
+        explode: true
+        description: Limit the asset fields returned.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/Asset"
+                  next_page_cursor:
+                    type:
+                    - string
+                    - 'null'
+                  new_count:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - assets
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/{source_id}/deactivate.json":
+    post:
+      tags:
+      - sources
+      operationId: deactivateSource
+      summary: Pause a photo source
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.M (APIClient.j, POST, Source)
+      parameters:
+      - "$ref": "#/components/parameters/SourceId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Source"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/{source_id}/remove.json":
+    post:
+      tags:
+      - sources
+      operationId: removeSource
+      summary: Disconnect a photo source
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.Q0 (APIClient.j, POST, Source)
+      parameters:
+      - "$ref": "#/components/parameters/SourceId"
+      responses:
+        '200':
+          "$ref": "#/components/responses/Source"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/authorize_google.json":
+    post:
+      tags:
+      - sources
+      operationId: authorizeGooglePhotos
+      summary: Connect Google Photos with an OAuth code
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.v (APIClient.k, POST, Source)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                authorization_code:
+                  type: string
+                google_photos_client:
+                  type:
+                  - boolean
+                  - 'null'
+                  enum:
+                  - true
+                  -
+              required:
+              - authorization_code
+      responses:
+        '200':
+          "$ref": "#/components/responses/Source"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/v5/sources/google_access_token.json":
+    post:
+      tags:
+      - sources
+      operationId: getGooglePhotosAccessToken
+      summary: Get a short-lived Google Photos access token for the connected account
+      x-aura-source: legacy com.pushd.client.util.ClientAPI.k0 (APIClient.k, POST, GoogleAccessToken)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  auth_token:
+                    type:
+                    - object
+                    - 'null'
+                    properties:
+                      access_token:
+                        type:
+                        - string
+                        - 'null'
+                      expires_in:
+                        type:
+                        - integer
+                        - 'null'
+                        description: Seconds.
+        default:
+          "$ref": "#/components/responses/Error"
+components:
+  securitySchemes:
+    TokenAuth:
+      type: apiKey
+      in: header
+      name: X-Token-Auth
+      description: "`result.current_user.auth_token` from login/register (`AuthInterceptor`)."
+    UserId:
+      type: apiKey
+      in: header
+      name: X-User-Id
+      description: The signed-in user's `id`, sent alongside `X-Token-Auth`.
+  parameters:
+    FrameId:
+      name: frame_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ActivityId:
+      name: activity_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AssetId:
+      name: asset_id
+      in: path
+      required: true
+      schema:
+        type: string
+    GiftId:
+      name: gift_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TexterId:
+      name: texter_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from a previous `next_page_cursor`.
+      schema:
+        type: string
+    Count:
+      name: count
+      in: query
+      description: Ask the server to include `count` (total) in the response.
+      schema:
+        type: boolean
+    NotificationId:
+      name: notification_id
+      in: path
+      required: true
+      schema:
+        type: string
+    SourceId:
+      name: source_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  requestBodies:
+    AssetList:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - assets
+            properties:
+              assets:
+                type: array
+                items:
+                  oneOf:
+                  - type: object
+                    required:
+                    - asset_id
+                    properties:
+                      asset_id:
+                        type: string
+                      user_id:
+                        type:
+                        - string
+                        - 'null'
+                        format: uuid
+                        description: The asset owner's ID. The app sends it whenever it knows the owner (`ClientAPI.a0`).
+                  - type: object
+                    required:
+                    - asset_local_identifier
+                    - user_id
+                    properties:
+                      asset_local_identifier:
+                        type: string
+                      user_id:
+                        type: string
+                        format: uuid
+  responses:
+    Error:
+      description: Error. The client reads a human-readable `message` (legacy `APIClient.i`) and also models `errors` lists (`APIErrorsList`).
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message:
+                type:
+                - string
+                - 'null'
+              error:
+                type:
+                - boolean
+                - 'null'
+    Ignored:
+      description: Success; the client discards the body (`kotlin.Unit` or `IgnoredResponse`).
+    CurrentUser:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type:
+                - boolean
+                - 'null'
+              result:
+                type:
+                - object
+                - 'null'
+                properties:
+                  current_user:
+                    anyOf:
+                    - "$ref": "#/components/schemas/CurrentUser"
+                    - type: 'null'
+    Frame:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - frame
+            properties:
+              frame:
+                "$ref": "#/components/schemas/Frame"
+              preview:
+                type:
+                - object
+                - 'null'
+                x-aura-observed: live
+    Asset:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              asset:
+                anyOf:
+                - "$ref": "#/components/schemas/Asset"
+                - type: 'null'
+              frames:
+                type:
+                - array
+                - 'null'
+                items: {}
+                x-aura-observed: live
+              playlists:
+                type:
+                - array
+                - 'null'
+                items: {}
+                x-aura-observed: live
+    AssetList:
+      description: OK
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/AssetListResponse"
+    AmbientDevice:
+      description: OK
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/AmbientDeviceLink"
+    PostFrame:
+      description: OK (`PostFrameResult`)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              frame:
+                "$ref": "#/components/schemas/Frame"
+              applied_frame_gift:
+                anyOf:
+                - "$ref": "#/components/schemas/FrameGift"
+                - type: 'null'
+              did_apply_rma:
+                type:
+                - boolean
+                - 'null'
+            required:
+            - frame
+    Activity:
+      description: OK (`ActivityModel`; the client also accepts the object unwrapped)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              activity:
+                anyOf:
+                - "$ref": "#/components/schemas/Activity"
+                - type: 'null'
+    Count:
+      description: OK (`CountResult`)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              count:
+                type:
+                - integer
+                - 'null'
+    Source:
+      description: OK (`Source`; the client also accepts the object unwrapped)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              source:
+                anyOf:
+                - "$ref": "#/components/schemas/Source"
+                - type: 'null'
+    Playlist:
+      description: OK (`Playlist`; the client also accepts the object unwrapped)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              playlist:
+                anyOf:
+                - "$ref": "#/components/schemas/Playlist"
+                - type: 'null'
+    Playlists:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              playlists:
+                type: array
+                items:
+                  "$ref": "#/components/schemas/Playlist"
+            required:
+            - playlists
+  schemas:
+    ClientIdentity:
+      type: object
+      properties:
+        app_identifier:
+          type:
+          - string
+          - 'null'
+          description: Android package name (`com.pushd.client`).
+        identifier_for_vendor:
+          type:
+          - string
+          - 'null'
+        client_device_id:
+          type:
+          - string
+          - 'null'
+    LoginRequest:
+      allOf:
+      - "$ref": "#/components/schemas/ClientIdentity"
+      - type: object
+        required:
+        - user
+        properties:
+          user:
+            type: object
+            required:
+            - email
+            - password
+            properties:
+              email:
+                type: string
+                format: email
+              password:
+                type: string
+                format: password
+          locale:
+            type:
+            - string
+            - 'null'
+            description: BCP 47 language tag.
+    RegisterRequest:
+      type: object
+      required:
+      - email
+      - name
+      - password
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        password:
+          type: string
+          format: password
+        identifier_for_vendor:
+          type:
+          - string
+          - 'null'
+        client_device_id:
+          type:
+          - string
+          - 'null'
+        locale:
+          type:
+          - string
+          - 'null'
+        smart_suggestions_off:
+          type:
+          - boolean
+          - 'null'
+        add_to_email_list:
+          type:
+          - boolean
+          - 'null'
+        invite_token:
+          type:
+          - string
+          - 'null'
+    LoginResponse:
+      type: object
+      required:
+      - result
+      properties:
+        result:
+          type: object
+          required:
+          - current_user
+          description: "`CurrentUser(JSONObject)` unwraps its `current_user` root key."
+          properties:
+            current_user:
+              "$ref": "#/components/schemas/CurrentUser"
+        error:
+          type:
+          - boolean
+          - 'null'
+          x-aura-observed: live
+    PushdModel:
+      type: object
+      properties:
+        id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+    User:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          name:
+            type:
+            - string
+            - 'null'
+          email:
+            type:
+            - string
+            - 'null'
+          auth_token:
+            type:
+            - string
+            - 'null'
+          avatar_file_name:
+            type:
+            - string
+            - 'null'
+          birthday:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          confirmed_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          confirmed_email:
+            type:
+            - string
+            - 'null'
+          unconfirmed_email:
+            type:
+            - string
+            - 'null'
+          currentSourceId:
+            type:
+            - string
+            - 'null'
+            format: uuid
+            description: App-side key; the live API sends `current_source_id`.
+          admin_account:
+            type:
+            - boolean
+            - 'null'
+          test_account:
+            type:
+            - boolean
+            - 'null'
+          analytics_optout:
+            type:
+            - boolean
+            - 'null'
+          eligible_for_app_review_prompt:
+            type:
+            - boolean
+            - 'null'
+          google_migration_state:
+            type:
+            - string
+            - 'null'
+          has_access_to_new_google_photos:
+            type:
+            - boolean
+            - 'null'
+          smart_albums_off:
+            type:
+            - boolean
+            - 'null'
+          smart_suggestions_off:
+            type:
+            - boolean
+            - 'null'
+          warn_smart_albums_deprecated:
+            type:
+            - boolean
+            - 'null'
+          thanksLaunched:
+            type:
+            - boolean
+            - 'null'
+            description: App-side key; the live API sends `thanks_launched`.
+          standard_account_texter:
+            type:
+            - object
+            - 'null'
+          features:
+            type:
+            - array
+            - 'null'
+            items:
+              type: string
+          attribution_id:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          attribution_string:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          latest_app_version:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          short_id:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          show_push_prompt:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          updated_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+    CurrentUser:
+      allOf:
+      - "$ref": "#/components/schemas/User"
+      - type: object
+        properties:
+          referral_information:
+            type:
+            - object
+            - 'null'
+            properties:
+              code:
+                type:
+                - string
+                - 'null'
+              link:
+                type:
+                - string
+                - 'null'
+              message:
+                type:
+                - string
+                - 'null'
+              message_short:
+                type:
+                - string
+                - 'null'
+              share_message:
+                type:
+                - string
+                - 'null'
+              title:
+                type:
+                - string
+                - 'null'
+          auto_upload_off:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          charity_subscriptions_launched:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          current_source_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+            x-aura-observed: live
+          google_photos_disabled:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          has_frame:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          in_app_promo_opt_out:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          live_photos_launched:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          locale:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          subscriptions_launched:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          thanks_launched:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          verbose_logging_enabled:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_add_photos_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_added_photos_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_gestures_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_inbox_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_manage_frames_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          tooltip_settings_seen:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+    Frame:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          name:
+            type:
+            - string
+            - 'null'
+          description:
+            type:
+            - string
+            - 'null'
+          frame_type:
+            type:
+            - string
+            - 'null'
+            description: "`shared_album` for shared albums; null/absent for a physical frame."
+          hw_serial:
+            type:
+            - string
+            - 'null'
+          hw_model:
+            type:
+            - string
+            - 'null'
+          hw_product:
+            type:
+            - string
+            - 'null'
+          hw_android_version:
+            type:
+            - string
+            - 'null'
+          build_version:
+            type:
+            - string
+            - 'null'
+          software_version:
+            type:
+            - string
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          last_online_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          cold_boot_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          calibrations_last_modified_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          num_assets:
+            type:
+            - integer
+            - 'null'
+          orientation:
+            type:
+            - integer
+            - 'null'
+          display_aspect_ratio:
+            type:
+            - string
+            - 'null'
+            description: For example `landscape_16_10`.
+          letterbox_style:
+            type:
+            - string
+            - 'null'
+          matting_color:
+            type:
+            - string
+            - 'null'
+          trim_color:
+            type:
+            - string
+            - 'null'
+          sort_mode:
+            type:
+            - string
+            - 'null'
+          transitions:
+            type:
+            - string
+            - 'null'
+          slideshow_auto:
+            type:
+            - boolean
+            - 'null'
+          slideshow_interval:
+            type:
+            - integer
+            - 'null'
+          brightness:
+            type:
+            - integer
+            - 'null'
+          min_brightness:
+            type:
+            - integer
+            - 'null'
+          max_brightness:
+            type:
+            - integer
+            - 'null'
+          auto_brightness:
+            type:
+            - boolean
+            - 'null'
+          volume:
+            type:
+            - integer
+            - 'null'
+          sense_motion:
+            type:
+            - boolean
+            - 'null'
+          gestures_on:
+            type:
+            - boolean
+            - 'null'
+          live_photos_on:
+            type:
+            - boolean
+            - 'null'
+          thanks_on:
+            type:
+            - boolean
+            - 'null'
+          portrait_pairing_off:
+            type:
+            - boolean
+            - 'null'
+          attachment_caption_display:
+            type:
+            - boolean
+            - 'null'
+          scheduled_display_sleep:
+            type:
+            - boolean
+            - 'null'
+          scheduled_display_on_at:
+            type:
+            - string
+            - 'null'
+          scheduled_display_off_at:
+            type:
+            - string
+            - 'null'
+          time_zone:
+            type:
+            - string
+            - 'null'
+          locale:
+            type:
+            - string
+            - 'null'
+          pitch:
+            type:
+            - number
+            - 'null'
+          battery_percent:
+            type:
+            - integer
+            - 'null'
+          plugged_in:
+            type:
+            - boolean
+            - 'null'
+          offline:
+            type:
+            - boolean
+            - 'null'
+            description: Battery-powered frame is offline.
+          wifi_network:
+            type:
+            - string
+            - 'null'
+          wifi_frequency:
+            type:
+            - integer
+            - 'null'
+          forced_wifi_state:
+            type:
+            - string
+            - 'null'
+            enum:
+            - forced_wifi_connected
+            - forced_wifi_reconfiguring
+            - forced_wifi_waiting
+            -
+          forced_wifi_recipient_email:
+            type:
+            - string
+            - 'null'
+          email_address:
+            type:
+            - string
+            - 'null'
+          digits:
+            type:
+            - integer
+            - 'null'
+          features:
+            type:
+            - array
+            - 'null'
+            uniqueItems: true
+            items:
+              type: string
+          is_analog_frame:
+            type:
+            - boolean
+            - 'null'
+          is_charity_water_frame:
+            type:
+            - boolean
+            - 'null'
+          has_claimable_gift:
+            type:
+            - boolean
+            - 'null'
+          gift_billing_hint:
+            type:
+            - string
+            - 'null'
+          prompt_for_post_checkout_survey:
+            type:
+            - boolean
+            - 'null'
+          whole_feed_mode_max_hours_btw_feed_refresh:
+            type:
+            - integer
+            - 'null'
+          remote_type:
+            type:
+            - string
+            - 'null'
+          remote_duration_ms:
+            type:
+            - integer
+            - 'null'
+          scheduled_type:
+            type:
+            - string
+            - 'null'
+          scheduled_duration_ms:
+            type:
+            - integer
+            - 'null'
+          touch_type:
+            type:
+            - string
+            - 'null'
+          touch_duration_ms:
+            type:
+            - integer
+            - 'null'
+          user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+          contributors:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/User"
+          contributor_tokens:
+            type:
+            - array
+            - 'null'
+            items:
+              type: object
+          playlists:
+            description: "`Playlist.Collection`, decoded by a custom deserializer."
+          child_albums:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Frame"
+          last_asset:
+            anyOf:
+            - "$ref": "#/components/schemas/Asset"
+            - type: 'null'
+          recent_assets:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Asset"
+          representative_asset:
+            anyOf:
+            - "$ref": "#/components/schemas/Asset"
+            - type: 'null'
+          last_feed_item:
+            type:
+            - object
+            - 'null'
+          dedicated_frame_phone_number:
+            anyOf:
+            - "$ref": "#/components/schemas/DedicatedFramePhoneNumber"
+            - type: 'null'
+          frame_gift:
+            anyOf:
+            - "$ref": "#/components/schemas/FrameGift"
+            - type: 'null'
+          delivered_frame_gift:
+            anyOf:
+            - "$ref": "#/components/schemas/FrameGift"
+            - type: 'null'
+          auto_processed_playlist_ids:
+            type:
+            - array
+            - 'null'
+            items: {}
+            x-aura-observed: live
+          client_queue_url:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          control_type:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          default_speed:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          deleted_at:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          frame_environment:
+            type:
+            - object
+            - 'null'
+            x-aura-observed: live
+          frame_queue_url:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          handled_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+          is_handling:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          is_test_frame:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          last_impression:
+            type:
+            - object
+            - 'null'
+            x-aura-observed: live
+          last_impression_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+          representative_asset_id:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          updated_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+          updated_at_on_client:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+    Asset:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          file_name:
+            type:
+            - string
+            - 'null'
+          md5_hash:
+            type:
+            - string
+            - 'null'
+          local_identifier:
+            type:
+            - string
+            - 'null'
+          album_local_identifier:
+            type:
+            - string
+            - 'null'
+          source_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          source_name:
+            type:
+            - string
+            - 'null'
+          duplicate_of_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          taken_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          taken_at_granularity:
+            type:
+            - string
+            - 'null'
+          created_at_on_client:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          glaciered_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          width:
+            type:
+            - number
+            - 'null'
+          height:
+            type:
+            - number
+            - 'null'
+          exif_orientation:
+            type:
+            - integer
+            - 'null'
+          rotation_cw:
+            type:
+            - integer
+            - 'null'
+          good_resolution:
+            type:
+            - boolean
+            - 'null'
+          is_b2:
+            type:
+            - boolean
+            - 'null'
+          is_video_b2:
+            type:
+            - boolean
+            - 'null'
+          is_classified:
+            type:
+            - boolean
+            - 'null'
+          is_subscription:
+            type:
+            - boolean
+            - 'null'
+          selected:
+            type:
+            - boolean
+            - 'null'
+          location:
+            type:
+            - array
+            - 'null'
+            description: "`[longitude, latitude]`. Live: index 0 exceeded 90 in magnitude on some photos and index 1 never did, so index 0 is longitude. The app's `LatLng.apiDeserializer` reads it as `[lat, lng]`, which looks like a client bug."
+            minItems: 2
+            maxItems: 2
+            items:
+              type: number
+            x-aura-observed: live
+          location_name:
+            type:
+            - string
+            - 'null'
+          attribution_string:
+            type:
+            - string
+            - 'null'
+          thumbnail_url:
+            type:
+            - string
+            - 'null'
+            format: uri
+          widget_url:
+            type:
+            - string
+            - 'null'
+          landscape_url:
+            type:
+            - string
+            - 'null'
+          landscape_rect:
+            type:
+            - string
+            - 'null'
+          landscape_url_padding:
+            type:
+            - object
+            - 'null'
+          landscape_16_10_url:
+            type:
+            - string
+            - 'null'
+          landscape_16_10_url_padding:
+            type:
+            - object
+            - 'null'
+          auto_landscape_16_10_rect:
+            type:
+            - string
+            - 'null'
+          portrait_url:
+            type:
+            - string
+            - 'null'
+          portrait_rect:
+            type:
+            - string
+            - 'null'
+          portrait_url_padding:
+            type:
+            - object
+            - 'null'
+          portrait_4_5_url:
+            type:
+            - string
+            - 'null'
+          portrait_4_5_url_padding:
+            type:
+            - object
+            - 'null'
+          auto_portrait_4_5_rect:
+            type:
+            - string
+            - 'null'
+          user_landscape_rect:
+            type:
+            - string
+            - 'null'
+          user_landscape_16_10_rect:
+            type:
+            - string
+            - 'null'
+          user_portrait_rect:
+            type:
+            - string
+            - 'null'
+          user_portrait_4_5_rect:
+            type:
+            - string
+            - 'null'
+          video_url:
+            type:
+            - string
+            - 'null'
+          video_file_name:
+            type:
+            - string
+            - 'null'
+          duration:
+            type:
+            - number
+            - 'null'
+          duration_unclipped:
+            type:
+            - number
+            - 'null'
+          video_clip_start:
+            type:
+            - number
+            - 'null'
+          video_clipped_by_user_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          video_clip_excludes_audio:
+            type:
+            - boolean
+            - 'null'
+          user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+          attachments:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Attachment"
+          burst_id:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          burst_selection_types:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          colorized_file_name:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          data_uti:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          favorite:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          handled_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+          hdr:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          horizontal_accuracy:
+            type:
+            - number
+            - 'null'
+            x-aura-observed: live
+          ios_media_subtypes:
+            type:
+            - integer
+            - 'null'
+            x-aura-observed: live
+          is_live:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          live_photo_off:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          minibar_url:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          minibar_landscape_url:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          minibar_portrait_url:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          modified_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+          orientation:
+            type:
+            - integer
+            - 'null'
+            x-aura-observed: live
+          original_file_name:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          panorama:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          raw_file_name:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          represents_burst:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          taken_at_user_override_at:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          unglacierable:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          upload_priority:
+            type:
+            - integer
+            - 'null'
+            description: Server key; the app's Gson model reads `uploadPriority` (string). The Gson model also maps a camelCase `uploadPriority`, which the server does not send; it is omitted here because it collides with this key in generated code.
+            x-aura-observed: live
+          uploaded_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+    AssetListResponse:
+      type: object
+      properties:
+        assets:
+          type:
+          - array
+          - 'null'
+          items:
+            "$ref": "#/components/schemas/Asset"
+        asset_settings:
+          type:
+          - array
+          - 'null'
+          items:
+            "$ref": "#/components/schemas/FrameAssetSetting"
+        displayableAssets:
+          type:
+          - array
+          - 'null'
+          description: Gson default field name; no `@SerializedName` in the client.
+          items:
+            type: object
+        next_page_cursor:
+          type:
+          - string
+          - 'null'
+          description: Present while more pages remain. Pages filtered server-side (e.g. by `user_id`) can be empty yet still carry a cursor, so an empty `assets` array does not mean the end.
+        count:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        users:
+          type:
+          - array
+          - 'null'
+          items: {}
+          x-aura-observed: live
+    FrameAssetSetting:
+      type: object
+      properties:
+        asset_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        frame_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        selected:
+          type:
+          - boolean
+          - 'null'
+        hidden:
+          type:
+          - boolean
+          - 'null'
+        reason:
+          type:
+          - string
+          - 'null'
+        last_impression_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        updated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        updated_selected_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        id:
+          type:
+          - string
+          - 'null'
+          x-aura-observed: live
+        added_by_id:
+          type:
+          - string
+          - 'null'
+          x-aura-observed: live
+    Attachment:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          asset_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          frame_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          type:
+            type:
+            - string
+            - 'null'
+          data:
+            type:
+            - string
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          updated_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+    BatchUpsertAttachmentRequest:
+      type: object
+      properties:
+        asset_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        ids:
+          type:
+          - array
+          - 'null'
+          description: Existing attachment IDs to update.
+          items:
+            type: string
+            format: uuid
+        frame_ids:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+            format: uuid
+        type:
+          type:
+          - string
+          - 'null'
+        text:
+          type:
+          - string
+          - 'null'
+        legacy_all_frame_notify:
+          type:
+          - boolean
+          - 'null'
+    CropRequest:
+      type: object
+      properties:
+        id:
+          type:
+          - string
+          - 'null'
+          description: Asset ID.
+        local_identifier:
+          type:
+          - string
+          - 'null'
+        user_id:
+          type:
+          - string
+          - 'null'
+          description: Asset owner ID.
+        rotation_cw:
+          type:
+          - integer
+          - 'null'
+        user_landscape_rect:
+          type:
+          - string
+          - 'null'
+        user_landscape_16_10_rect:
+          type:
+          - string
+          - 'null'
+        user_portrait_rect:
+          type:
+          - string
+          - 'null'
+        user_portrait_4_5_rect:
+          type:
+          - string
+          - 'null'
+    Playlist:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          name:
+            type:
+            - string
+            - 'null'
+          playlist_type:
+            type:
+            - string
+            - 'null'
+          tag:
+            type:
+            - string
+            - 'null'
+          source_id:
+            type:
+            - string
+            - 'null'
+          album_local_identifier:
+            type:
+            - string
+            - 'null'
+          import_status:
+            type:
+            - string
+            - 'null'
+          num_assets:
+            type:
+            - integer
+            - 'null'
+          blocked:
+            type:
+            - boolean
+            - 'null'
+          album_is_blocked:
+            type:
+            - boolean
+            - 'null'
+          last_synced_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          frame_ids:
+            type:
+            - array
+            - 'null'
+            items:
+              type: string
+              format: uuid
+          representative_assets:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Asset"
+          representative_faces:
+            type:
+            - array
+            - 'null'
+            items:
+              type: object
+    Source:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          source_type:
+            type:
+            - string
+            - 'null'
+          display_name:
+            type:
+            - string
+            - 'null'
+          description:
+            type:
+            - string
+            - 'null'
+          device_type:
+            type:
+            - string
+            - 'null'
+          active:
+            type:
+            - boolean
+            - 'null'
+          is_current:
+            type:
+            - boolean
+            - 'null'
+          recently_used:
+            type:
+            - boolean
+            - 'null'
+          num_assets:
+            type:
+            - integer
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          last_used_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          representative_assets:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Asset"
+          auth_scope:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          authorization_expired_at:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          installation:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+    FrameGift:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          frame_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          gift_type:
+            type:
+            - string
+            - 'null'
+          gift_message:
+            type:
+            - string
+            - 'null'
+          recipient_name:
+            type:
+            - string
+            - 'null'
+          claim_code:
+            type:
+            - string
+            - 'null'
+          claim_code_recipient_email:
+            type:
+            - string
+            - 'null'
+          claim_code_reminder_date:
+            type:
+            - string
+            - 'null'
+            format: date-time
+          highlight_claim_code:
+            type:
+            - boolean
+            - 'null'
+          order_item_fulfilled_hw_serial:
+            type:
+            - string
+            - 'null'
+          is_tweed_wolf:
+            type:
+            - boolean
+            - 'null'
+          skipped_invites:
+            type:
+            - boolean
+            - 'null'
+          skipped_message:
+            type:
+            - boolean
+            - 'null'
+          skipped_photos:
+            type:
+            - boolean
+            - 'null'
+          skipped_wifi:
+            type:
+            - boolean
+            - 'null'
+          order:
+            type:
+            - object
+            - 'null'
+          selected_asset:
+            anyOf:
+            - "$ref": "#/components/schemas/Asset"
+            - type: 'null'
+          slideshow_data:
+            type:
+            - object
+            - 'null'
+          slideshow_gift:
+            type:
+            - object
+            - 'null'
+          user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+    DedicatedFramePhoneNumber:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          frame_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          phone_number:
+            type:
+            - object
+            - 'null'
+    InviteSuggestion:
+      type: object
+      properties:
+        name:
+          type:
+          - string
+          - 'null'
+        email:
+          type:
+          - string
+          - 'null'
+        phone_number:
+          type:
+          - string
+          - 'null'
+        frames_in_common:
+          type:
+          - integer
+          - 'null'
+        user:
+          anyOf:
+          - "$ref": "#/components/schemas/User"
+          - type: 'null'
+    NetworkBirthday:
+      type: object
+      properties:
+        kind:
+          type:
+          - string
+          - 'null'
+        is_current_user:
+          type:
+          - boolean
+          - 'null'
+        birthday_day:
+          type:
+          - integer
+          - 'null'
+        birthday_month:
+          type:
+          - integer
+          - 'null'
+        birthday_source:
+          type:
+          - string
+          - 'null'
+        birthday_editable:
+          type:
+          - boolean
+          - 'null'
+        next_birthday_date:
+          type:
+          - string
+          - 'null'
+        suggested_source_frame_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        user:
+          anyOf:
+          - "$ref": "#/components/schemas/User"
+          - type: 'null'
+        contact:
+          type:
+          - object
+          - 'null'
+          properties:
+            id:
+              type:
+              - string
+              - 'null'
+              format: uuid
+            name:
+              type:
+              - string
+              - 'null'
+        slideshow_gift:
+          type:
+          - object
+          - 'null'
+          properties:
+            id:
+              type:
+              - string
+              - 'null'
+              format: uuid
+            frame_gift_id:
+              type:
+              - string
+              - 'null'
+              format: uuid
+            gift_url:
+              type:
+              - string
+              - 'null'
+            target_date:
+              type:
+              - string
+              - 'null'
+    AmbientDeviceLink:
+      type: object
+      properties:
+        id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        frame_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        google_device_id:
+          type:
+          - string
+          - 'null'
+        request_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        settings_uri:
+          type:
+          - string
+          - 'null'
+        import_status:
+          type:
+          - string
+          - 'null'
+        last_import_started_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_import_completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    StorageRequest:
+      type: object
+      properties:
+        method:
+          type:
+          - string
+          - 'null'
+          description: Uppercase HTTP method of the storage request.
+        endpoint:
+          type:
+          - string
+          - 'null'
+          format: uri
+        resource_path:
+          type:
+          - string
+          - 'null'
+        parameters:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+        headers:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+    Comment:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          content:
+            type:
+            - string
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+        description: "`com.pushd.frame.model.Comment`. `user` may be omitted when the user is side-loaded in a top-level `users` array."
+    Activity:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          type:
+            type:
+            - string
+            - 'null'
+          frame_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          frame:
+            anyOf:
+            - "$ref": "#/components/schemas/Frame"
+            - type: 'null'
+          playlist_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          asset_count:
+            type:
+            - integer
+            - 'null'
+          formatted_text:
+            type:
+            - string
+            - 'null'
+          plain_text:
+            type:
+            - string
+            - 'null'
+          representative_asset_ids:
+            type:
+            - array
+            - 'null'
+            items:
+              type: string
+              format: uuid
+            description: IDs into the response's top-level `assets` array.
+          representative_assets:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Asset"
+          reactions:
+            type:
+            - array
+            - 'null'
+            items:
+              type: object
+          comment_count:
+            type:
+            - integer
+            - 'null'
+          commenters:
+            type:
+            - array
+            - 'null'
+            items:
+              type: object
+          recent_comments:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Comment"
+          promo_prompt:
+            type:
+            - string
+            - 'null'
+          promo_campaign:
+            type:
+            - string
+            - 'null'
+          promo_title:
+            type:
+            - string
+            - 'null'
+          promo_url:
+            type:
+            - string
+            - 'null'
+          promo_why:
+            type:
+            - string
+            - 'null'
+          suggestion_manifest:
+            description: Opaque; read with `has()` only.
+          playlist:
+            description: Observed only as null in live testing; type unknown.
+            x-aura-observed: live
+          viewable_asset_count:
+            type:
+            - integer
+            - 'null'
+            x-aura-observed: live
+        description: "`com.pushd.client.model.ActivityModel`: one entry in a frame's activity feed. Users, assets, faces and playlists are side-loaded in the enclosing response and joined by ID."
+    Face:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          asset_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          image_url:
+            type:
+            - string
+            - 'null'
+    Notification:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          type:
+            type:
+            - string
+            - 'null'
+          reason:
+            type:
+            - string
+            - 'null'
+          push_notification_text:
+            type:
+            - string
+            - 'null'
+          url:
+            type:
+            - string
+            - 'null'
+          invite_token:
+            type:
+            - string
+            - 'null'
+          email:
+            type:
+            - string
+            - 'null'
+          phone_number:
+            type:
+            - string
+            - 'null'
+          playlist:
+            type:
+            - string
+            - 'null'
+          asset_count:
+            type:
+            - integer
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          viewed_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          opened_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          expires_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          frame_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          frame:
+            anyOf:
+            - "$ref": "#/components/schemas/Frame"
+            - type: 'null'
+          activity:
+            anyOf:
+            - "$ref": "#/components/schemas/Activity"
+            - type: 'null'
+          representative_assets:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/Asset"
+          referenced_user:
+            anyOf:
+            - "$ref": "#/components/schemas/User"
+            - type: 'null'
+          reaction:
+            type:
+            - object
+            - 'null'
+          extras:
+            type:
+            - object
+            - 'null'
+            additionalProperties: true
+          actionable:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          pushed:
+            type:
+            - boolean
+            - 'null'
+            x-aura-observed: live
+          push_title:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          push_body:
+            type:
+            - string
+            - 'null'
+            x-aura-observed: live
+          referenced_user_id:
+            description: Observed only as null in live testing; presumably the `referenced_user`'s ID.
+            x-aura-observed: live
+          updated_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            x-aura-observed: live
+        description: "`com.pushd.client.model.Notification`."
+    PlaylistSubsetCount:
+      type: object
+      properties:
+        count:
+          type:
+          - integer
+          - 'null'
+        description:
+          type:
+          - string
+          - 'null'
+      description: "`PlaylistSubsetInfo`: how many photos in the playlist are hidden or were repositioned."
+    OrderItem:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          order_id:
+            type:
+            - string
+            - 'null'
+            format: uuid
+          sku:
+            type:
+            - string
+            - 'null'
+          shopify_variant_id:
+            type:
+            - string
+            - 'null'
+          fulfilled_hw_serial:
+            type:
+            - string
+            - 'null'
+          product_name:
+            type:
+            - string
+            - 'null'
+          product_collection:
+            type:
+            - string
+            - 'null'
+          product_image_url:
+            type:
+            - string
+            - 'null'
+          frame_gift:
+            anyOf:
+            - "$ref": "#/components/schemas/FrameGift"
+            - type: 'null'
+    Order:
+      allOf:
+      - "$ref": "#/components/schemas/PushdModel"
+      - type: object
+        properties:
+          order_number:
+            type:
+            - string
+            - 'null'
+          shopify_order_id:
+            type:
+            - string
+            - 'null'
+          name:
+            type:
+            - string
+            - 'null'
+          address1:
+            type:
+            - string
+            - 'null'
+          address2:
+            type:
+            - string
+            - 'null'
+          city:
+            type:
+            - string
+            - 'null'
+          province:
+            type:
+            - string
+            - 'null'
+          country:
+            type:
+            - string
+            - 'null'
+          zip:
+            type:
+            - string
+            - 'null'
+          note:
+            type:
+            - string
+            - 'null'
+          created_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          updated_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+          order_items:
+            type:
+            - array
+            - 'null'
+            items:
+              "$ref": "#/components/schemas/OrderItem"
+    AssetUpload:
+      type: object
+      properties:
+        local_identifier:
+          type: string
+          description: Client-unique ID for the photo; echoed back in `successes[].local_identifier`.
+        file_name:
+          type:
+          - string
+          - 'null'
+          description: S3 object key the image was uploaded to, `<uuid>.jpg`.
+        video_file_name:
+          type:
+          - string
+          - 'null'
+          description: S3 object key for a video, `<uuid>.mp4`; `file_name` is then its keyframe JPEG.
+        md5_hash:
+          type:
+          - string
+          - 'null'
+          description: Base64 MD5 of the uploaded bytes (also sent as S3 `Content-MD5`).
+        original_file_name:
+          type:
+          - string
+          - 'null'
+        width:
+          type:
+          - integer
+          - 'null'
+        height:
+          type:
+          - integer
+          - 'null'
+        taken_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+        modified_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+        selected:
+          type:
+          - boolean
+          - 'null'
+          description: The app always sends `true`.
+        favorite:
+          type:
+          - boolean
+          - 'null'
+          description: The app always sends `false`.
+        orientation:
+          type:
+          - integer
+          - 'null'
+          description: EXIF orientation; `1` for video.
+        location:
+          type:
+          - array
+          - 'null'
+          items:
+            type: number
+          minItems: 2
+          maxItems: 2
+          description: "`[longitude, latitude]` (`LocalAsset.toJSON`), the same order the server returns."
+        horizontal_accuracy:
+          type:
+          - number
+          - 'null'
+        user_landscape_rect:
+          type:
+          - string
+          - 'null'
+          description: "`left,top,width,height` in pixels (`Asset.rectToApiString`); `null` clears it."
+        user_portrait_rect:
+          type:
+          - string
+          - 'null'
+          description: "`left,top,width,height` in pixels (`Asset.rectToApiString`); `null` clears it."
+        user_landscape_16_10_rect:
+          type:
+          - string
+          - 'null'
+          description: "`left,top,width,height` in pixels (`Asset.rectToApiString`); `null` clears it."
+        user_portrait_4_5_rect:
+          type:
+          - string
+          - 'null'
+          description: "`left,top,width,height` in pixels (`Asset.rectToApiString`); `null` clears it."
+        rotation_cw:
+          type:
+          - integer
+          - 'null'
+        region_of_interest:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: Auto-crop region as `[left, top, width, height]` strings.
+        upload_priority:
+          type:
+          - integer
+          - 'null'
+        is_b2:
+          type:
+          - boolean
+          - 'null'
+          description: Image stored in Backblaze B2 rather than S3.
+        is_video_b2:
+          type:
+          - boolean
+          - 'null'
+          description: Video stored in Backblaze B2 rather than S3.
+        duration:
+          type:
+          - number
+          - 'null'
+          description: Video length in seconds.
+        video_clip_start:
+          type:
+          - number
+          - 'null'
+          description: Video keyframe offset in seconds.
+      description: One entry in `batch_update` (`LocalAsset.toJSON`).
+      required:
+      - local_identifier
+    Installation:
+      type: object
+      properties:
+        app_identifier:
+          type:
+          - string
+          - 'null'
+        app_version:
+          type:
+          - string
+          - 'null'
+        device_type:
+          type:
+          - string
+          - 'null'
+          description: "`android` from this client."
+        device_model:
+          type:
+          - string
+          - 'null'
+        device_name:
+          type:
+          - string
+          - 'null'
+        device_token:
+          type:
+          - string
+          - 'null'
+          description: Push token.
+        android_version:
+          type:
+          - string
+          - 'null'
+        time_zone:
+          type:
+          - string
+          - 'null'
+        locale:
+          type:
+          - string
+          - 'null'
+        last_app_open:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: ISO 8601 `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` (`PushdModel.formatDateForJSON`).
+        identifier_for_vendor:
+          type:
+          - string
+          - 'null'
+        client_device_id:
+          type:
+          - string
+          - 'null'
+        enabled_push_notifications:
+          type:
+          - boolean
+          - 'null'
+      description: Push-notification registration (`ClientAPI.K`).
+    AlbumScan:
+      type: object
+      properties:
+        local_identifier:
+          type:
+          - string
+          - 'null'
+        name:
+          type:
+          - string
+          - 'null'
+        is_remote:
+          type:
+          - boolean
+          - 'null'
+        asset_local_identifiers:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+      description: One on-device album reported by `albums/replace` (`ij4.b`).
