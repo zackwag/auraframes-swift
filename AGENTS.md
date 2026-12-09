@@ -34,14 +34,16 @@ Configured via `.swiftlint.yml`. CI runs it with `--strict`.
 
 ## Updating the spec
 
-Never hand-edit `Sources/AuraFramesAPI/openapi.yaml`. Regenerate it from the `aura-frames-openapi` source spec:
+Never hand-edit `Sources/AuraFramesAPI/openapi.yaml`. Edit the source spec, `openapi/openapi.yaml`, then regenerate the copy:
 
 ```bash
-scripts/sync-spec.rb ../../aura-frames-openapi/openapi.yaml
+scripts/sync-spec.rb
 swift build
 ```
 
 The script rewrites `anyOf: [{$ref}, {type: 'null'}]` to a plain `$ref`, because swift-openapi-generator silently drops properties using that form. After building, check the generator emitted no `Schema "null" is not supported ... skipping` warnings. With `namingStrategy: idiomatic`, two JSON keys that map to the same camelCase name (for example `upload_priority` and `uploadPriority`) won't compile, so fix collisions in the source spec.
+
+The source spec keeps `anyOf` with `null` because the server sends explicit nulls and the contract tests in `openapi/tests` validate real responses against it. See `openapi/README.md` for running them; the live ones need an Aura account.
 
 ## Commit and PR conventions
 

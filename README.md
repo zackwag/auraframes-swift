@@ -88,7 +88,7 @@ An opt-in upload test uploads a small generated JPEG, puts it on the frame you n
 AURA_ALLOW_UPLOAD=1 AURA_FRAME_ID=<frame id> AURA_EMAIL=you@example.com swift test
 ```
 
-The spec is maintained in a separate `aura-frames-openapi` project, along with its Python contract tests. Regenerate this package's copy with `scripts/sync-spec.rb <path/to/openapi.yaml>` rather than copying it: the script adapts nullable references for the generator.
+The source spec lives in [`openapi/`](openapi), along with Python contract tests that check it against the live API. `Sources/AuraFramesAPI/openapi.yaml` is generated from it by `scripts/sync-spec.rb`, which adapts nullable references for the generator; edit the source spec and re-run the script rather than editing the copy.
 
 `Package.resolved` pins `swift-collections` to 1.6.0. Release 1.7 doesn't compile on the Swift 6.4 beta toolchain: it expects a standard-library `Iterable` protocol the beta lacks. The pin only affects this checkout; packages that depend on this one resolve their own versions.
 
