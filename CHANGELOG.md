@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/zackwag/auraframes-swift/compare/v0.2.0...v0.2.1) (2026-12-09)
+
+
+### Miscellaneous Chores
+
+* keep the source OpenAPI spec and its contract tests in openapi/ ([#10](https://github.com/zackwag/auraframes-swift/issues/10)) ([f6f53d6](https://github.com/zackwag/auraframes-swift/commit/f6f53d65482b83064e8ee68556862d0ae58bcfac))
+
 ## [0.2.0](https://github.com/zackwag/auraframes-swift/compare/v0.1.0...v0.2.0) (2026-12-08)
 
 
